@@ -50,7 +50,7 @@ class Postal9610SourceTest {
         assertEquals("邮政",channel.path("providerName").asText());
         assertEquals("9610直发",channel.path("channelName").asText());
         assertEquals("普货",channel.path("logisticsAttribute").asText());
-        assertFalse(channel.path("quoteReady").asBoolean());
+        assertTrue(channel.path("quoteReady").asBoolean());
         var rows=channel.path("rows");
         assertEquals(4,rows.size());
         int i=0;
@@ -62,11 +62,12 @@ class Postal9610SourceTest {
             assertEquals(i<2?22:i==2?20:13,row.path("registrationFee").asDouble());
             assertEquals(i<2?100:99,row.path("pricePerKg").asDouble());
             assertEquals(.05,row.path("minChargeWeightKg").asDouble());
-            assertEquals(8000,row.path("volumeDivisor").asInt());
-            assertTrue(row.path("volumetric").asBoolean());
+            assertEquals(0,row.path("volumeDivisor").asInt());
+            assertEquals(8000,row.path("sourceVolumeDivisor").asInt());
+            assertFalse(row.path("volumetric").asBoolean());
             assertEquals("普货",row.path("allowedMarks").asText());
-            assertTrue(row.path("pendingReason").asText().contains("尺寸加费"));
-            assertFalse(row.path("quoteReady").asBoolean());
+            assertTrue(row.path("reviewWarning").asText().contains("尺寸加费"));
+            assertTrue(row.path("quoteReady").asBoolean());
             i++;
         }
         // The generic evaluator accepts a weight only. Verify the base tariff on known billable weights.

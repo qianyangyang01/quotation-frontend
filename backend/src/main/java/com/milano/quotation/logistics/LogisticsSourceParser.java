@@ -21,7 +21,7 @@ import javax.xml.parsers.DocumentBuilderFactory;
 /** Original workbooks are evidence, never executable instructions. No macros/evaluator/network. */
 @Service
 public class LogisticsSourceParser {
-    public static final String VERSION="postal-9610-preview-2026.11.30-v31";
+    public static final String VERSION="postal-9610-actual-weight-2026.11.30-v31";
     public static final long MAX_FILE_BYTES=100L*1024*1024;
     public static final int MAX_PRICE_ROWS_PER_SHEET=500;
     public static final List<String> PROVIDERS=List.of("花海","容鼎","通邮","万邦","云速递","递四方","极通环球","云途","燕文","顺丰","闪电猴","急速国际","顺友","快驴","帆之润","无忧物流");
@@ -573,7 +573,7 @@ public class LogisticsSourceParser {
                     .put("areaName","美国").put("countryCode","US").put("zoneName","").put("originRegion","").put("allowedMarks","普货")
                     .put("weightFromKg",Postal9610Layout.BOUNDS.get(r-2)).put("weightToKg",Postal9610Layout.BOUNDS.get(r-1))
                     .put("weightFromInclusive",false).put("weightToInclusive",true).put("minChargeWeightKg",0.05)
-                    .put("volumetric",true).put("volumeDivisor",8000).put("maxSideCm",55).put("sourceMaxDimensionSumCm",105)
+                    .put("volumetric",false).put("volumeDivisor",0).put("sourceVolumeDivisor",8000).put("maxSideCm",55).put("sourceMaxDimensionSumCm",105)
                     .put("minLengthCm",15).put("minWidthCm",10).put("minHeightCm",2)
                     .put("sourceMinimumWeightKind","note").put("sourceMinimumWeightCell","B11").put("sourceMinimumWeightText",source.text(10,1))
                     .put("sourceProductCode","PK0036").put("sourceCountryCell","B21").put("sourceWeightCell",source.address(r,0))
@@ -591,7 +591,7 @@ public class LogisticsSourceParser {
                 } else numeric(row,c==3?"registrationFee":"pricePerKg",source,r,c,target,false);
             }
             if(valid) {
-                pending(row,"体积重、尺寸加费和派送范围须按实际包裹核验");
+                warn(row,"基础运费按实重报价，最低50g。寄件前核对尺寸加费、美国本土派送范围和DXP ID。");
                 add(target,row,source,r,file);
             }
         }
