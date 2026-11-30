@@ -21,7 +21,7 @@ import javax.xml.parsers.DocumentBuilderFactory;
 /** Original workbooks are evidence, never executable instructions. No macros/evaluator/network. */
 @Service
 public class LogisticsSourceParser {
-    public static final String VERSION="wuyou-brazil-general-2026.11.26-v30";
+    public static final String VERSION="postal-9610-preview-2026.11.30-v31";
     public static final long MAX_FILE_BYTES=100L*1024*1024;
     public static final int MAX_PRICE_ROWS_PER_SHEET=500;
     public static final List<String> PROVIDERS=List.of("花海","容鼎","通邮","万邦","云速递","递四方","极通环球","云途","燕文","顺丰","闪电猴","急速国际","顺友","快驴","帆之润","无忧物流");
@@ -52,6 +52,9 @@ public class LogisticsSourceParser {
         var sheets=result.putArray("sheets"); var channels=new LinkedHashMap<String,ObjectNode>();var coverageSheets=new LinkedHashSet<String>();
         result.put("scopeRevision",scope.revision());
         String provider=scope.unrestricted()?provider(filename):scope.providerFromFilename(filename);
+        // “邮政” also appears in other carriers' product names. Identify this workbook at file level.
+        if(provider.isBlank()&&(filename.contains("安徽邮政")||filename.startsWith("邮政")))provider="邮政";
+        int postalSheets=0;
         if(provider.isBlank()&&scope.containsProvider(JisuSourceRules.PROVIDER)&&JisuSourceRules.providerEvidence(filename))provider=JisuSourceRules.PROVIDER;
         try(var book=new LogisticsSheetReader(bytes,filename,name->referenceOnlySheet(name)&&!systemMetadataCandidate(name),provider.equals("捷易通达"))) {
             while(book.hasNext()) {
@@ -59,6 +62,12 @@ public class LogisticsSourceParser {
                 if(provider.isBlank())provider=scope.unrestricted()?provider(sheet.getSheetName()):scope.providerFromFilename(sheet.getSheetName());
                 var report=sheets.addObject().put("name",sheet.getSheetName()).put("hidden",book.isHidden(sheet));
                 var source=new Source(sheet,scope,book.formulaCells());
+                if(provider.equals("邮政")) {
+                    if(!sheet.getSheetName().strip().equals("9610直发")) {
+                        report.put("status","filtered").put("priceCellsParsed",0).put("message","邮政仅导入美国9610直发");continue;
+                    }
+                    if(++postalSheets>1||book.isHidden(sheet))throw AppException.unprocessable("邮政9610直发工作表重复或隐藏，需核对原表");
+                }
                 if(provider.isBlank())provider=providerFromTitles(source);
                 if(provider.equals("无忧物流")&&!sheet.getSheetName().trim().equals("无忧物流-标准")) {
                     report.put("status","filtered").put("priceCellsParsed",0).put("message","用户限定：仅无忧物流-标准中的巴西小包普货；其他工作表保留原文件，不导入");continue;
@@ -120,6 +129,7 @@ public class LogisticsSourceParser {
                 var parsed=new LinkedHashMap<String,ObjectNode>();
                 boolean recognized=false;
                 try {
+                if(provider.equals("邮政"))recognized=parsePostal9610(source,filename,parsed);
                 if(provider.equals("无忧物流"))recognized=parseWuyouBrazil(source,filename,parsed);
                 for(int r=0;!recognized&&r<=source.lastContentRow;r++) if(source.text(r,0).equals(LogisticsWorkbookService.HEADERS.getFirst()) && source.text(r,1).equals("国家简码")) {
                     parseStandard(source,r,provider,filename,parsed); recognized=true; break;
@@ -217,6 +227,7 @@ public class LogisticsSourceParser {
                 report.put("status",errors>0?"blocked":"parsed").put("priceRows",rows).put("channels",parsed.size()).put("errors",errors);
             }
         } catch(AppException e){throw e;} catch(Exception e){org.slf4j.LoggerFactory.getLogger(getClass()).warn("Workbook read failed: {}",filename,e);throw AppException.unprocessable("物流文件无法解析："+e.getClass().getSimpleName());}
+        if(provider.equals("邮政")&&postalSheets!=1)throw AppException.unprocessable("邮政原表缺少唯一的9610直发工作表");
         if(provider.equals(SunyouSourceRules.PROVIDER))applySunyouReferences(sheets,channels);
         validateRongdingIdentities(sheets,channels);
         var items=result.putArray("channels");
@@ -526,6 +537,67 @@ public class LogisticsSourceParser {
     }
 
     /** This adapter intentionally never falls back to the adjacent non-general/big-parcel tariffs. */
+    private boolean parsePostal9610(Source source,String file,Map<String,ObjectNode> channels) {
+        var target=selected(source,"邮政","9610直发","PK0036",0,channels);
+        if(target==null)return true;
+        if(!target.path("logisticsAttribute").asText().equals("普货")) {
+            issue(target,1,"货物属性","邮政9610直发仅限已确认的普货，请核对公司渠道登记","error");
+            return true;
+        }
+        for(var entry:Postal9610Layout.REQUIRED.entrySet()) {
+            var address=new CellReference(entry.getKey());
+            var cell=source.sheet.getRow(address.getRow())==null?null:source.sheet.getRow(address.getRow()).getCell(address.getCol());
+            if(cell==null||cell.getCellType()!=CellType.STRING||source.formulaCells.contains(cell)
+                    ||!CompanyChannelScope.normalize(cell.getStringCellValue()).equals(CompanyChannelScope.normalize(entry.getValue()))) {
+                issue(target,address.getRow()+1,"原表结构",entry.getKey()+" 的渠道、重量、费用单位或服务条款变化，需核对原表","error");
+            }
+        }
+        // Reject extra columns, bands and secondary price blocks even when their headers are unfamiliar.
+        for(var physicalRow:source.sheet)for(var cell:physicalRow) {
+            int r=cell.getRowIndex(),c=cell.getColumnIndex();
+            if(source.formatter.formatCellValue(cell).isBlank()&&!source.formulaCells.contains(cell))continue;
+            boolean price=r>=2&&r<=5&&(c==3||c==4);
+            boolean known=Postal9610Layout.REQUIRED.containsKey(cell.getAddress().formatAsString());
+            boolean footer=r>=7&&c<=1&&cell.getCellType()==CellType.STRING&&!source.formulaCells.contains(cell)
+                    &&!looksRange(cell.getStringCellValue())&&!NUM.matcher(cell.getStringCellValue().strip()).matches();
+            if(!price&&!known&&!footer)
+                issue(target,r+1,"原表结构",cell.getAddress()+" 出现未适配的价格或列","error");
+        }
+        if(!target.path("issues").isEmpty())return true;
+        var notes=new ArrayList<String>();
+        notes.add(source.text(0,5));
+        for(int r=7;r<=21;r++)notes.addAll(source.rowTexts(r).stream().filter(t->!t.isBlank()).toList());
+        target.put("sourceNotes",String.join("\n",notes));
+        for(int r=2;r<=5;r++) {
+            var row=mapper.createObjectNode().put("currency","CNY").put("pricingModel","per-kg")
+                    .put("areaName","美国").put("countryCode","US").put("zoneName","").put("originRegion","").put("allowedMarks","普货")
+                    .put("weightFromKg",Postal9610Layout.BOUNDS.get(r-2)).put("weightToKg",Postal9610Layout.BOUNDS.get(r-1))
+                    .put("weightFromInclusive",false).put("weightToInclusive",true).put("minChargeWeightKg",0.05)
+                    .put("volumetric",true).put("volumeDivisor",8000).put("maxSideCm",55).put("sourceMaxDimensionSumCm",105)
+                    .put("minLengthCm",15).put("minWidthCm",10).put("minHeightCm",2)
+                    .put("sourceMinimumWeightKind","note").put("sourceMinimumWeightCell","B11").put("sourceMinimumWeightText",source.text(10,1))
+                    .put("sourceProductCode","PK0036").put("sourceCountryCell","B21").put("sourceWeightCell",source.address(r,0))
+                    .put("sourceWeightRange",source.text(r,0)).put("sourcePriceCell",source.address(r,4)).put("sourceFeeCell",source.address(r,3))
+                    .put("sourceFeeLabel",source.text(1,3)).put("etaMinDays",6).put("etaMaxDays",12).put("sourceEtaCell","B9")
+                    .put("notes",target.path("sourceNotes").asText());
+            boolean valid=true;
+            for(int c:List.of(3,4)) {
+                var cell=source.cell(r,c);
+                if(cell==null||cell.getColumnIndex()!=c||cell.getRowIndex()!=r||cell.getCellType()!=CellType.NUMERIC
+                        ||source.formulaCells.contains(cell)||DateUtil.isCellDateFormatted(cell)||cell.getCellStyle().getDataFormatString().contains("%")
+                        ||cell.getNumericCellValue()<0||(c==4&&cell.getNumericCellValue()==0)) {
+                    issue(target,r+1,c==3?"操作费":"公斤价",new CellReference(r,c).formatAsString()+" 缺少有效原始金额","error");
+                    valid=false;
+                } else numeric(row,c==3?"registrationFee":"pricePerKg",source,r,c,target,false);
+            }
+            if(valid) {
+                pending(row,"体积重、尺寸加费和派送范围须按实际包裹核验");
+                add(target,row,source,r,file);
+            }
+        }
+        return true;
+    }
+
     private boolean parseWuyouBrazil(Source source,String file,Map<String,ObjectNode> channels) {
         var target=selected(source,"无忧物流","无忧物流-标准-巴西小包普货","",0,channels);
         if(target==null)return true;

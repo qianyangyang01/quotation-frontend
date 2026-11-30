@@ -1,0 +1,12 @@
+{
+  "entries": [{
+    "id": "46e108ac-f80e-4ae1-ac2c-e7b4bf9a2690",
+    "providerName": "邮政",
+    "channelName": "9610直发",
+    "logisticsAttribute": "普货",
+    "aliases": [],
+    "productCodes": ["PK0036"],
+    "providerAliases": ["安徽邮政"],
+    "enabled": true
+  }]
+}
