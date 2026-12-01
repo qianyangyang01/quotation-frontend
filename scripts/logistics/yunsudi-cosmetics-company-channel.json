@@ -1,0 +1,12 @@
+{
+  "entries": [{
+    "id": "791abde8-6c8f-487f-b416-26cfd0335b78",
+    "providerName": "云速递",
+    "channelName": "全球专线化妆品",
+    "logisticsAttribute": "化妆品",
+    "aliases": [],
+    "productCodes": ["SFYD-HZP"],
+    "providerAliases": [],
+    "enabled": true
+  }]
+}
