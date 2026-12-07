@@ -12,7 +12,8 @@ import java.util.List;
 /** A publication-time projection of the existing billing engine, not a second pricing formula. */
 @Component
 public class LogisticsPriceHistoryCalculator {
-    public static final String VERSION=LogisticsBillingEngine.VERSION+":price-history-2";
+    // Existing projections remain accurate. New SF tariffs have their own version and fingerprint.
+    public static final String VERSION="logistics-billing-v10:price-history-2";
     private final ObjectMapper mapper;
     private final LogisticsBillingEngine billing;
     public LogisticsPriceHistoryCalculator(ObjectMapper mapper,LogisticsBillingEngine billing){this.mapper=mapper;this.billing=billing;}

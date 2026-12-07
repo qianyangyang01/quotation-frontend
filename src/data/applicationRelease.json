@@ -1,19 +1,14 @@
 {
-  "version": "quotation-2026.11.26-02-wuyou-brazil",
-  "publishedOn": "2026-11-26",
+  "version": "quotation-2026.12.07-03-sf-ph",
+  "publishedOn": "2026-12-07",
   "policy": "optional",
   "requiredEpoch": "notice-v1",
-  "title": "速卖通巴西报价与无忧物流",
+  "title": "顺丰菲律宾分区运费",
   "features": [
     {
-      "title": "速卖通巴西报价系数",
-      "description": "财务设置新增独立系数 1.34，同步报价客户等级，沿用普通报价计算与展示。",
-      "location": "财务设置 · 客户系数 / 业务报价"
-    },
-    {
-      "title": "无忧物流巴西小包普货",
-      "description": "新增无忧物流，限定巴西普货 1g–2kg，按原表四档配送费与挂号费计价，保留解析来源和限制说明。",
-      "location": "物流价格 / 报价渠道"
+      "title": "菲律宾四区首重与续重",
+      "description": "国际电商专递-CD 按菲律宾各区的折后首重价和续重价计算运费，超过首重后每满或不足 100 克按一档计费，最高 30 公斤。",
+      "location": "业务报价 · 顺丰国际电商专递-CD"
     }
   ]
 }
