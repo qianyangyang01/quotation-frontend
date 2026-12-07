@@ -63,6 +63,7 @@ public class LogisticsSourceParser {
                 &&!scope.unrestricted()&&scope.match(provider,SFYD_COSMETICS,"").accepted();
         int postalSheets=0,cosmeticsSheets=0;
         Map<String,String> sfPostalZones=new TreeMap<>();
+        AppException sfPostalError=null;
         boolean sfCd="顺丰".equals(provider)&&scope.match("顺丰",SfPhilippinesTariff.CHANNEL,"").accepted();
         if(provider.isBlank()&&scope.containsProvider(JisuSourceRules.PROVIDER)&&JisuSourceRules.providerEvidence(filename))provider=JisuSourceRules.PROVIDER;
         try(var book=new LogisticsSheetReader(bytes,filename,name->referenceOnlySheet(name)&&!systemMetadataCandidate(name)&&!(sfCd&&name.equals(SfPhilippinesTariff.COVERAGE)),provider.equals("捷易通达"))) {
@@ -74,8 +75,14 @@ public class LogisticsSourceParser {
                     report.put("status","filtered").put("priceCellsParsed",0).put("message","本次仅导入全球专线化妆品工作表");continue;
                 }
                 if(sfCd&&sheet.getSheetName().equals(SfPhilippinesTariff.COVERAGE)){
-                    if(book.isHidden(sheet)||!sfPostalZones.isEmpty())throw AppException.unprocessable("顺丰菲律宾邮编表重复或隐藏");
-                    sfPostalZones=SfPhilippinesTariff.deliveryZones(sheet);
+                    // A carrier workbook can contain a reference for a channel outside this price import.
+                    try {
+                        if(book.isHidden(sheet)||!coverageSheets.add(SfPhilippinesTariff.COVERAGE))
+                            throw AppException.unprocessable("顺丰菲律宾邮编表重复或隐藏");
+                        sfPostalZones=SfPhilippinesTariff.deliveryZones(sheet);
+                    } catch(AppException exception) {
+                        sfPostalError=exception;
+                    }
                     report.put("status","reference-only").put("referenceKind","coverage").put("postalCodes",sfPostalZones.size());
                     continue;
                 }
@@ -257,13 +264,20 @@ public class LogisticsSourceParser {
         for(var reference:coverageSheets) {
             var matched=channels.values().stream().filter(channel->referenceAppliesToChannel(reference,channel.path("channelName").asText())).toList();
             var targets=matched.isEmpty()?channels.values():matched;
-            for(var channel:targets){for(var value:channel.path("rows"))pending((ObjectNode)value,"原文件含区域、邮编或派送范围表，需适配核对："+reference);channel.put("quoteReady",false);}
+            for(var channel:targets){
+                for(var value:channel.path("rows")){
+                    if(reference.equals(SfPhilippinesTariff.COVERAGE)&&SfPhilippinesTariff.applies(value))continue;
+                    pending((ObjectNode)value,"原文件含区域、邮编或派送范围表，需适配核对："+reference);
+                }
+                channel.put("quoteReady",false);
+            }
         }
         for(var c:channels.values()) {
             if(provider.equals("顺丰")&&c.path("channelName").asText().equals(SfPhilippinesTariff.CHANNEL)){
                 var found=new HashSet<String>();
                 for(var value:c.path("rows"))if(SfPhilippinesTariff.applies(value)){
                     var rate=(ObjectNode)value;String zone=rate.path("zoneName").asText();
+                    if(sfPostalError!=null)throw sfPostalError;
                     if(!found.add(zone))throw AppException.unprocessable("顺丰菲律宾分区价重复："+zone);
                     var zips=new ArrayList<String>();for(var entry:sfPostalZones.entrySet())if(entry.getValue().equals(zone))zips.add(entry.getKey());
                     if(zips.isEmpty())throw AppException.unprocessable("顺丰菲律宾缺少可达邮编："+zone);
