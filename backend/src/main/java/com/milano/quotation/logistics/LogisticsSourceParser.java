@@ -21,7 +21,11 @@ import javax.xml.parsers.DocumentBuilderFactory;
 /** Original workbooks are evidence, never executable instructions. No macros/evaluator/network. */
 @Service
 public class LogisticsSourceParser {
-    public static final String VERSION="yunsudi-cosmetics-2026.12.01-v32";
+    public static final String VERSION="huahai-marked-minimum-2026.12.07-v34";
+    private static final Set<String> HUAHAI_CONFIRMED_UNMARKED_COUNTRIES = Set.of(
+            "阿根廷", "塞浦路斯", "印度", "印度尼西亚", "墨西哥", "菲律宾", "新加坡", "土耳其", "俄罗斯", "韩国", "泰国");
+    private static final String HUAHAI_MARKED_WEIGHT_CLAUSE =
+            "标记【限制20kg】对应的国家可走2-20kg的产品，起重2kg，具体尺寸另询";
     private static final String SFYD_COSMETICS="全球专线化妆品";
     public static final long MAX_FILE_BYTES=100L*1024*1024;
     public static final int MAX_PRICE_ROWS_PER_SHEET=500;
@@ -2392,7 +2396,18 @@ public class LogisticsSourceParser {
                 LogisticsMinimumWeight.applyNotes(row,countryNotes,countryCells);
                 continue;
             }
-            LogisticsMinimumWeight.applyNotes(row,row.path("notes").asText(),"");
+            String rowNotes = row.path("notes").asText();
+            if ("花海".equals(channel.path("providerName").asText())
+                    && "HH全球专线-敏感货".equals(channel.path("channelName").asText())
+                    && "8361".equals(row.path("sourceProductCode").asText())
+                    && HUAHAI_CONFIRMED_UNMARKED_COUNTRIES.contains(row.path("sourceCountry").asText())
+                    && rowNotes.contains(HUAHAI_MARKED_WEIGHT_CLAUSE)
+                    && row.path("rawValues").valueStream().noneMatch(cell ->
+                        cell.asText().replace(HUAHAI_MARKED_WEIGHT_CLAUSE, "").matches("(?is).*限制\\s*20\\s*kg.*"))) {
+                // Exclude only the inapplicable clause from minimum-weight detection. Keep the original evidence.
+                rowNotes = rowNotes.replace(HUAHAI_MARKED_WEIGHT_CLAUSE, "");
+            }
+            LogisticsMinimumWeight.applyNotes(row,rowNotes,"");
             if(row.path("minChargeWeightKg").asDouble()==0&&(!row.has("sourceMinimumWeightKind")||row.path("sourceMinimumWeightKind").asText().equals("blank-column")))
                 LogisticsMinimumWeight.applyNotes(row,notes.toString(),String.join(",",cells));
             if(row.path("sourceMinimumWeightKind").asText().equals("note")&&row.path("sourceMinimumWeightCell").asText().isBlank()) {

@@ -15,6 +15,31 @@ import static com.milano.quotation.logistics.LogisticsSourceParserTest.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class HuahaiPriceRegionTest {
+    @Test void appliesTheUnmarkedMinimumOnlyToConfirmedHuahaiDestinations() throws Exception {
+        String channelName = "HH全球专线-敏感货";
+        String ordinary = "最低计费重量0.05 kg；不足起重按起重计费。";
+        String conditional = "标记【限制20kg】对应的国家可走2-20kg的产品，起重2kg，具体尺寸另询；";
+        String notes = ordinary + "\n2." + conditional;
+        try (var book = new XSSFWorkbook()) {
+            var sheet = book.createSheet("敏货");
+            row(sheet, 0, "国家", "产品名称", "产品代码", "重量段始(KG)", "重量段终(KG)", "运费(RMB/KG)", "操作费(RMB/票)", "备注");
+            row(sheet, 1, "印度", channelName, "8361", .05, 2, 115, 15, notes);
+            row(sheet, 2, "韩国", channelName, "8361", .05, 2, 55, 15, notes + "\n本线路标记【限制20kg】");
+            row(sheet, 3, "泰国", channelName, "8361", .05, 2, 35, 8, notes + "\n最低计费重量1 kg");
+            row(sheet, 4, "法国", channelName, "8361", .05, 2, 65, 9, notes);
+            var rows = channel(parser.parse(bytes(book), "花海.xlsx"), channelName).path("rows");
+            assertEquals(4, rows.size());
+            for (var price : rows) {
+                if (price.path("sourceCountry").asText().equals("印度")) {
+                    assertEquals(.05, price.path("minChargeWeightKg").asDouble());
+                    assertTrue(price.path("blockingReason").asText().isEmpty());
+                    assertTrue(price.path("notes").asText().contains(conditional));
+                } else {
+                    assertTrue(price.path("blockingReason").asText().contains("最低计费重量说明冲突"), price.toString());
+                }
+            }
+        }
+    }
     final ObjectMapper mapper = new ObjectMapper();
     final LogisticsSourceParser parser = new LogisticsSourceParser(mapper, new LogisticsWorkbookService(mapper));
     static final String NOTES = "1、不接受异形件\n2、超尺寸费：180元/票\n3、销毁费：10元/票\n4、重派费：50元/票\n5、尺寸限制\n(1)最小尺寸要求：15cm*10cm*1cm；\n(2)单边≤60cm，三边和≤150cm\n6、重量限制：\n重量≤20kg；\n7、无需缴纳3欧/item的临时关税";
