@@ -21,7 +21,7 @@ import javax.xml.parsers.DocumentBuilderFactory;
 /** Original workbooks are evidence, never executable instructions. No macros/evaluator/network. */
 @Service
 public class LogisticsSourceParser {
-    public static final String VERSION="huahai-marked-minimum-2026.12.07-v34";
+    public static final String VERSION="sf-ph-zones-2026.12.07-v35";
     private static final Set<String> HUAHAI_CONFIRMED_UNMARKED_COUNTRIES = Set.of(
             "阿根廷", "塞浦路斯", "印度", "印度尼西亚", "墨西哥", "菲律宾", "新加坡", "土耳其", "俄罗斯", "韩国", "泰国");
     private static final String HUAHAI_MARKED_WEIGHT_CLAUSE =
@@ -62,14 +62,22 @@ public class LogisticsSourceParser {
         boolean cosmeticsOnly=provider.equals("云速递")&&scope.snapshot().path("entries").size()==1
                 &&!scope.unrestricted()&&scope.match(provider,SFYD_COSMETICS,"").accepted();
         int postalSheets=0,cosmeticsSheets=0;
+        Map<String,String> sfPostalZones=new TreeMap<>();
+        boolean sfCd="顺丰".equals(provider)&&scope.match("顺丰",SfPhilippinesTariff.CHANNEL,"").accepted();
         if(provider.isBlank()&&scope.containsProvider(JisuSourceRules.PROVIDER)&&JisuSourceRules.providerEvidence(filename))provider=JisuSourceRules.PROVIDER;
-        try(var book=new LogisticsSheetReader(bytes,filename,name->referenceOnlySheet(name)&&!systemMetadataCandidate(name),provider.equals("捷易通达"))) {
+        try(var book=new LogisticsSheetReader(bytes,filename,name->referenceOnlySheet(name)&&!systemMetadataCandidate(name)&&!(sfCd&&name.equals(SfPhilippinesTariff.COVERAGE)),provider.equals("捷易通达"))) {
             while(book.hasNext()) {
                 var sheet=book.next();
                 if(provider.isBlank())provider=scope.unrestricted()?provider(sheet.getSheetName()):scope.providerFromFilename(sheet.getSheetName());
                 var report=sheets.addObject().put("name",sheet.getSheetName()).put("hidden",book.isHidden(sheet));
                 if(cosmeticsOnly&&!SFYD_COSMETICS.equals(sheet.getSheetName())) {
                     report.put("status","filtered").put("priceCellsParsed",0).put("message","本次仅导入全球专线化妆品工作表");continue;
+                }
+                if(sfCd&&sheet.getSheetName().equals(SfPhilippinesTariff.COVERAGE)){
+                    if(book.isHidden(sheet)||!sfPostalZones.isEmpty())throw AppException.unprocessable("顺丰菲律宾邮编表重复或隐藏");
+                    sfPostalZones=SfPhilippinesTariff.deliveryZones(sheet);
+                    report.put("status","reference-only").put("referenceKind","coverage").put("postalCodes",sfPostalZones.size());
+                    continue;
                 }
                 var source=new Source(sheet,scope,book.formulaCells());
                 if(provider.equals("邮政")) {
@@ -252,6 +260,18 @@ public class LogisticsSourceParser {
             for(var channel:targets){for(var value:channel.path("rows"))pending((ObjectNode)value,"原文件含区域、邮编或派送范围表，需适配核对："+reference);channel.put("quoteReady",false);}
         }
         for(var c:channels.values()) {
+            if(provider.equals("顺丰")&&c.path("channelName").asText().equals(SfPhilippinesTariff.CHANNEL)){
+                var found=new HashSet<String>();
+                for(var value:c.path("rows"))if(SfPhilippinesTariff.applies(value)){
+                    var rate=(ObjectNode)value;String zone=rate.path("zoneName").asText();
+                    if(!found.add(zone))throw AppException.unprocessable("顺丰菲律宾分区价重复："+zone);
+                    var zips=new ArrayList<String>();for(var entry:sfPostalZones.entrySet())if(entry.getValue().equals(zone))zips.add(entry.getKey());
+                    if(zips.isEmpty())throw AppException.unprocessable("顺丰菲律宾缺少可达邮编："+zone);
+                    rate.put("zonePostalCode",String.join(",",zips));
+                }
+                if((!found.isEmpty()||!sfPostalZones.isEmpty())&&!found.equals(SfPhilippinesTariff.ZONES))
+                    throw AppException.unprocessable("顺丰菲律宾须完整核对四个分区");
+            }
             validateMergedSheets(c);
             LogisticsReadiness.apply(c,mapper);
             c.put("contentHash",businessHash((ArrayNode)c.path("rows")));items.add(c);
@@ -1584,6 +1604,11 @@ public class LogisticsSourceParser {
             var rowText=String.join("|",source.rowTexts(r).stream().filter(value->!value.isBlank()).toList());
             if(rowText.isBlank()&&source.width(r)>0)rowText=String.join("|",source.resolvedTexts(r));
             if(rowText.isBlank())continue;
+            if(provider.equals("顺丰")&&source.sheet.getSheetName().equals(SfPhilippinesTariff.CHANNEL)
+                    &&SfPhilippinesTariff.ZONES.contains(source.text(r,4))){
+                parseSfPhilippines(source,r,columns,channels,file);
+                continue;
+            }
             if(referenceSection(source,r)) {
                 columns=null;sourceNotes=true;source.referenceRows.add(r);continue;
             }
@@ -2144,6 +2169,28 @@ public class LogisticsSourceParser {
         }
         if(!row.path("weightFromInclusive").asBoolean())pending(row,"原表重量下限为严格大于，最低计重及各档起点需物流商确认");
     }
+    private void parseSfPhilippines(Source s,int r,Columns h,Map<String,ObjectNode> channels,String file) {
+        var target=selected(s,"顺丰",SfPhilippinesTariff.CHANNEL,"",r,channels,true);
+        if(target==null)return;
+        String weight=clean(s.text(r,10)).toUpperCase(Locale.ROOT);
+        if(h==null||!clean(s.text(h.headerRow,6)).equalsIgnoreCase("首重0.1kg")
+                ||!s.text(h.headerRow,8).contains("折扣后")||!clean(s.text(h.headerRow,9)).equalsIgnoreCase("续重0.1kg")
+                ||!s.text(r,3).equals("菲律宾")||!weight.matches("(?:<=|≤)30KG\\(首重0\\.1KG[,，]续重0\\.1KG\\)")
+                ||!s.text(r,11).contains("偏远附加费取消")||s.resolvedTexts(r).stream().anyMatch(t->t.matches(".*(关停|停收|暂停|停运).*")))
+            throw AppException.unprocessable("顺丰菲律宾首续重表头、限重或服务条件变化，第"+(r+1)+"行");
+        var first=new BigDecimal(s.numberText(r,8));var next=new BigDecimal(s.numberText(r,9));
+        if(first.signum()<=0||next.signum()<=0)throw AppException.unprocessable("顺丰菲律宾首续重金额缺失");
+        var row=mapper.createObjectNode().put("currency","CNY").put("pricingModel",SfPhilippinesTariff.MODEL)
+                .put("countryCode","PH").put("areaName","菲律宾").put("sourceCountry","菲律宾").put("sourceCountryCode","PH")
+                .put("zoneName",s.text(r,4)).put("weightFromKg",0).put("weightToKg",30).put("weightFromInclusive",false).put("weightToInclusive",true)
+                .put("sourceWeightRange",s.text(r,10)).put("minChargeWeightKg",0.1).put("billingStepKg",0.1)
+                .put("firstWeightKg",0.1).put("firstWeightPrice",first).put("nextWeightKg",0.1).put("nextWeightPrice",next)
+                .put("pricePerKg",0).put("registrationFee",0).put("notes",s.text(r,11));
+        var eta=java.util.regex.Pattern.compile("(\\d+)\\s*[-–]\\s*(\\d+)").matcher(s.text(r,5));
+        if(eta.matches())row.put("etaMinDays",Integer.parseInt(eta.group(1))).put("etaMaxDays",Integer.parseInt(eta.group(2))).put("etaSource","source-row");
+        add(target,row,s,r,file);s.priceCellsParsed+=2;
+    }
+
     private void add(ObjectNode target,ObjectNode row,Source source,int r,String file) {
         var identity=target.path("channelName").asText()+" "+target.path("logisticsAttribute").asText();
         if(LogisticsProductIdentity.attributeConflict(identity,sourceAttribute(source,r)))
@@ -2480,7 +2527,7 @@ public class LogisticsSourceParser {
             if(to<=from)issue(channel,row.path("sourceRow").asInt(),"重量段","重量上下限不合法","error");
             if(!(row.path("pricePerKg").asDouble()>0||row.path("firstWeightPrice").asDouble()>0||row.path("intervalPrice").asDouble()>0))issue(channel,row.path("sourceRow").asInt(),"价格","缺少有效计费价格","error");
             var model=row.path("pricingModel").asText();
-            if(!Set.of("per-kg","first-next",LogisticsPiecePricing.MODEL,LogisticsGramPricing.MODEL,LogisticsGramPricing.CEIL_CNY_MODEL).contains(model))pending(row,model.equals("interval")?"区间价计费方式暂不支持":"计费方式未适配");
+            if(!Set.of("per-kg","first-next",SfPhilippinesTariff.MODEL,LogisticsPiecePricing.MODEL,LogisticsGramPricing.MODEL,LogisticsGramPricing.CEIL_CNY_MODEL).contains(model))pending(row,model.equals("interval")?"区间价计费方式暂不支持":"计费方式未适配");
             int primaryPrices=(row.path("pricePerKg").asDouble()>0?1:0)+(row.path("firstWeightPrice").asDouble()>0?1:0)+(row.path("intervalPrice").asDouble()>0?1:0);
             if(primaryPrices>1)issue(channel,row.path("sourceRow").asInt(),"计费方式","多个基础计费价格同时非零，需要明确叠加或互斥规则","error");
             if(model.equals("first-next")&&(row.path("firstWeightKg").asDouble()<=0||row.path("firstWeightPrice").asDouble()<=0||(to>row.path("firstWeightKg").asDouble()&&row.path("nextWeightKg").asDouble()<=0)))

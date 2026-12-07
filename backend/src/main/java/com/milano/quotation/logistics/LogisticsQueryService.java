@@ -38,7 +38,7 @@ public class LogisticsQueryService {
             "nextWeightKg", "nextWeightPrice", "intervalPrice", "registrationFee", "pricingModel",
             "surcharge", "fuelSurchargeRate", "prohibitGeneralCargo", "volumetric",
             "phoneRequired", "zoneName", "zoneExclude", "weightFromInclusive",
-            "weightToInclusive", "billingStepKg", "sourceSheet", "billingStepBands", "financeFreightDiscount"
+            "weightToInclusive", "billingStepKg", "sourceSheet", "billingStepBands", "zonePostalCode", "financeFreightDiscount"
     );
     private record RuleCacheKey(String revision, String attribute, List<String> countries, List<String> channels) {}
     private final RevisionQueryCache<PublishedRules> ruleCache = new RevisionQueryCache<>(16, 32L * 1024 * 1024,

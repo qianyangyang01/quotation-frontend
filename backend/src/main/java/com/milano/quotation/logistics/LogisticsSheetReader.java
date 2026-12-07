@@ -78,6 +78,9 @@ final class LogisticsSheetReader implements AutoCloseable {
                         default -> { }
                     }
                 } else if(event==XMLStreamConstants.END_ELEMENT&&events.getLocalName().equals("c")&&(!value.isEmpty()||formula)) {
+                    // Only deliverability, postal code and tariff zone belong to this coverage index.
+                    if(sheet.getSheetName().equals(SfPhilippinesTariff.COVERAGE)
+                            &&!address.matches("[DEF][0-9]+"))continue;
                     if(type.equals("s")){value=strings.getItemAt(Integer.parseInt(value)).getString();type="inlineStr";}
                     if(!formula&&value.isBlank())continue;
                     if(++cells>250_000)throw new IOException("工作表有效单元格超过安全读取上限："+sheet.getSheetName());

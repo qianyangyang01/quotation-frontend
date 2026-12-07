@@ -9,7 +9,7 @@ export interface LogisticsPriceRow {
   pricePerKg: number; minChargeWeightKg: number; firstWeightKg: number; firstWeightPrice: number
   nextWeightKg: number; nextWeightPrice: number; intervalPrice: number; registrationFee: number
   surcharge: number; fuelSurchargeRate: number; prohibitGeneralCargo: boolean; volumetric: boolean
-  phoneRequired: boolean; zoneName: string; zoneExclude: boolean
+  phoneRequired: boolean; zonePostalCode?: string; zoneName: string; zoneExclude: boolean
   pricingModel?: string; weightFromInclusive?: boolean; weightToInclusive?: boolean; quoteReady?: boolean
 }
 export interface LogisticsRelation { carrier: string; channel: string; channelCode: string; discounts: string }
@@ -195,6 +195,10 @@ function channelRegionPrefix(rule: LogisticsRule) {
 export function billingQuoteRegion(rule: LogisticsRule, country: string, region = ''): string | null {
   if (isAustraliaQuoteCountry(country)) return region
   const rows = countryRowsForRule(rule, country)
+  if (/^\d{4}$/.test(region) && rows.some(row => row.pricingModel === 'sf-ph-first-next-100g')) {
+    const zones = new Set(rows.filter(row => row.pricingModel === 'sf-ph-first-next-100g' && row.zonePostalCode?.split(',').includes(region)).map(row => row.zoneName))
+    return zones.size === 1 ? [...zones][0]! : null
+  }
   if (!region) return isCanada(country) && rows.some(row => row.zoneName) ? null : ''
   if (region === '全国统一') return rows.some(row => !row.zoneName) ? '全国统一' : null
   const prefix = channelRegionPrefix(rule)
@@ -235,6 +239,13 @@ function normalizeShippingMarks(marks: string[]) {
   return [...new Set(normalized.length ? normalized : ['普货'])]
 }
 export function isWeightRangePrice(price: LogisticsPriceRow) {
+  if (price.pricingModel === 'sf-ph-first-next-100g') {
+    return price.countryCode === 'PH' && price.sourceSheet === '国际电商专递-CD' && /^PH-[1-4]$/.test(price.zoneName)
+      && !!price.zonePostalCode && price.firstWeightKg === .1 && price.nextWeightKg === .1 && price.billingStepKg === .1
+      && price.minChargeWeightKg === .1 && price.weightFromKg === 0 && price.weightToKg === 30
+      && !price.weightFromInclusive && price.weightToInclusive !== false && price.firstWeightPrice > 0 && price.nextWeightPrice > 0
+      && !price.pricePerKg && !price.registrationFee && !price.intervalPrice && !price.surcharge
+  }
   const minimum = Math.max(price.minChargeWeightKg ?? 0, price.startWeightKg ?? 0)
   const piece = price.pricingModel === 'per-piece-500g'
   const validPiece = piece && minimum === .5 && price.pricePerKg === 0 && Number.isFinite(price.intervalPrice) && price.intervalPrice > 0
@@ -295,7 +306,7 @@ export function weightMatchesPrice(price: Pick<LogisticsPriceRow, 'weightFromKg'
 }
 function selectBillingPrice(prices: LogisticsPriceRow[], weightKg: number) {
   const matches = prices.filter(price => weightMatchesPrice(price, weightKg))
-  const standards = new Set(matches.map(price => [price.pricingModel || 'per-kg', price.billingStepKg ?? 0, JSON.stringify(price.billingStepBands ?? []), Math.max(price.minChargeWeightKg || 0, price.startWeightKg || 0), price.pricePerKg, price.intervalPrice || 0, price.registrationFee || 0].join('|')))
+  const standards = new Set(matches.map(price => [price.pricingModel || 'per-kg', price.billingStepKg ?? 0, JSON.stringify(price.billingStepBands ?? []), Math.max(price.minChargeWeightKg || 0, price.startWeightKg || 0), price.pricePerKg, price.intervalPrice || 0, price.registrationFee || 0, price.firstWeightPrice || 0, price.nextWeightPrice || 0].join('|')))
   return standards.size === 1 ? matches[0] : undefined
 }
 /** Explain a missing quote using the same eligible rows and boundaries as billing. */
@@ -341,7 +352,9 @@ export function calculateLogisticsFee(rule: LogisticsRule, country: string, weig
   const piece = price.pricingModel === 'per-piece-500g'
   const minimum = Math.max(actualWeightKg, minChargeWeightKg)
   const chargeWeightKg = roundedChargeWeight(price, minimum)
-  const base = piece ? price.intervalPrice : decimal(chargeWeightKg).times(price.pricePerKg).toNumber()
+  const base = price.pricingModel === 'sf-ph-first-next-100g'
+    ? decimal(chargeWeightKg).minus(price.firstWeightKg).div(price.nextWeightKg).times(price.nextWeightPrice).plus(price.firstWeightPrice).toNumber()
+    : piece ? price.intervalPrice : decimal(chargeWeightKg).times(price.pricePerKg).toNumber()
   const surcharge = 0
   const unrounded = decimal(base).plus(price.registrationFee || 0)
   const total = (price.pricingModel === 'per-kg-1g-ceil-cny' ? unrounded.ceil() : unrounded.toDecimalPlaces(2)).toNumber()

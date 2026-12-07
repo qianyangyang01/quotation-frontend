@@ -45,13 +45,21 @@ public final class ChannelFreightDiscounts {
         var row=(ObjectNode)source.deepCopy();var rule=matching(settings,channelId);
         if(rule==null) return row;
         var model=source.path("pricingModel").asText("per-kg");
-        if (!Set.of("per-kg","per-kg-1g","per-kg-1g-ceil-cny","per-piece-500g").contains(model)||source.has("financeFreightDiscount")) return unavailable(row);
+        if (!Set.of("sf-ph-first-next-100g","per-kg","per-kg-1g","per-kg-1g-ceil-cny","per-piece-500g").contains(model)||source.has("financeFreightDiscount")) return unavailable(row);
         var code=source.path("countryCode").asText();
         var country=CountryIdentity.key(code.isBlank()?source.path("areaName").asText():code);
         var configured=rule.path("countries").path(country);
         var discount=factor(configured.isMissingNode()?rule.path("defaultFactor"):configured);
         if(!source.path("registrationFee").isNumber()||source.path("registrationFee").decimalValue().signum()<0) return unavailable(row);
         var fee=source.path("registrationFee").decimalValue();
+        if(model.equals("sf-ph-first-next-100g")){
+            if(!rule.path("basis").asText().equals("full-freight")||!source.path("firstWeightPrice").isNumber()||!source.path("nextWeightPrice").isNumber())return unavailable(row);
+            row.put("firstWeightPrice",source.path("firstWeightPrice").decimalValue().multiply(discount))
+                    .put("nextWeightPrice",source.path("nextWeightPrice").decimalValue().multiply(discount));
+            row.putObject("financeFreightDiscount").put("channelId",channelId).put("basis","full-freight").put("factor",discount)
+                    .set("originalFirstWeightPrice",source.path("firstWeightPrice")).set("originalNextWeightPrice",source.path("nextWeightPrice"));
+            return row;
+        }
         var priceField=model.equals("per-piece-500g")?"intervalPrice":"pricePerKg";
         if(!source.path(priceField).isNumber()||source.path(priceField).decimalValue().signum()<0) return unavailable(row);
         var base=source.path(priceField).decimalValue();var linehaul=BigDecimal.ZERO;

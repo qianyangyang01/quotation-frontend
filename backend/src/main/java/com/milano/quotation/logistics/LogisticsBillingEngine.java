@@ -13,7 +13,7 @@ import java.util.*;
 /** Fail-closed evaluator for explicitly supported, fully specified price rules. */
 @Component
 public class LogisticsBillingEngine {
-    public static final String VERSION="logistics-billing-v10";
+    public static final String VERSION="logistics-billing-v11";
     private final ObjectMapper mapper;
     public LogisticsBillingEngine(ObjectMapper mapper){this.mapper=mapper;}
     static BigDecimal minimum(JsonNode row){return n(row,"minChargeWeightKg").max(n(row,"startWeightKg"));}
@@ -27,14 +27,16 @@ public class LogisticsBillingEngine {
             if(!LogisticsStepPricing.supported(row))reasons.add("计费进位参数无效");
             if(row.path("pendingReason").asText().matches("(?s).*(最低|最小)计费重量.*"))reasons.add("最低计费重量尚未核对");
             boolean piece=LogisticsPiecePricing.applies(row);
-            if((!model(row).equals("per-kg")&&!LogisticsGramPricing.applies(row)&&!piece)||List.of("firstWeightKg","firstWeightPrice","nextWeightKg","nextWeightPrice").stream().anyMatch(f->n(row,f).signum()>0)||!piece&&n(row,"intervalPrice").signum()>0)
+            boolean sf=SfPhilippinesTariff.applies(row);
+            if(sf&&!SfPhilippinesTariff.valid(row))reasons.add("顺丰菲律宾规则无效");
+            if(!sf&&((!model(row).equals("per-kg")&&!LogisticsGramPricing.applies(row)&&!piece)||List.of("firstWeightKg","firstWeightPrice","nextWeightKg","nextWeightPrice").stream().anyMatch(f->n(row,f).signum()>0)||!piece&&n(row,"intervalPrice").signum()>0))
                 reasons.add("当前仅支持重量段公斤价加每票费，首重续重和区间一口价不参与报价");
             if(piece&&!LogisticsPiecePricing.valid(row))reasons.add("0.5kg进位整票价的档位、起重或金额无效");
             if(n(row,"surcharge").signum()>0)reasons.add("当前仅支持公斤价和每票费，附加费尚未接入报价");
             long baseTypes=List.of("pricePerKg","intervalPrice","firstWeightPrice").stream().filter(f->n(row,f).signum()>0).count();
             if(baseTypes!=1)reasons.add("基础计费价格必须唯一，不能同时使用公斤价、区间价和首重价");
             if(!row.path("currency").asText("CNY").equals("CNY"))reasons.add("非人民币计价未适配");
-            if(!Set.of("per-kg","first-next","interval",LogisticsPiecePricing.MODEL,LogisticsGramPricing.MODEL,LogisticsGramPricing.CEIL_CNY_MODEL).contains(model(row)))reasons.add("未知计费方式");
+            if(!Set.of("per-kg","first-next","interval",SfPhilippinesTariff.MODEL,LogisticsPiecePricing.MODEL,LogisticsGramPricing.MODEL,LogisticsGramPricing.CEIL_CNY_MODEL).contains(model(row)))reasons.add("未知计费方式");
             if(n(row,"weightToKg").compareTo(n(row,"weightFromKg"))<=0)reasons.add("重量范围无效");
             var minimum=minimum(row);
             int minimumToUpper=minimum.compareTo(n(row,"weightToKg"));
@@ -56,6 +58,14 @@ public class LogisticsBillingEngine {
         var countryRows=new ArrayList<JsonNode>();
         for(var row:rows)if(CountryIdentity.matches(row.path("countryCode").asText(),row.path("areaName").asText(),country))countryRows.add(row);
         var zones=zoneOptions(countryRows);var requestedZone=input.path("zoneName").asText(input.path("quoteRegion").asText());
+        String postal=input.path("postalCode").asText("").trim();
+        if(!postal.isEmpty()&&countryRows.stream().anyMatch(SfPhilippinesTariff::applies)){
+            if(!postal.matches("[0-9]{4}"))throw AppException.unprocessable("菲律宾邮编应为四位数字");
+            var delivery=new HashSet<String>();
+            for(var row:countryRows)if(SfPhilippinesTariff.applies(row)&&Arrays.asList(row.path("zonePostalCode").asText().split(",")).contains(postal))delivery.add(row.path("zoneName").asText());
+            if(delivery.size()!=1||!requestedZone.isEmpty()&&!delivery.contains(requestedZone))throw AppException.unprocessable("菲律宾邮编不可达或与分区不符");
+            requestedZone=delivery.iterator().next();
+        }
         if(!zones.isEmpty()&&requestedZone.isBlank())throw AppException.unprocessable("该国家存在分区价格，请明确选择分区");
         var matches=new ArrayList<ObjectNode>();int index=0;
         for(var source:rows){int current=index++;
@@ -68,7 +78,7 @@ public class LogisticsBillingEngine {
             else if(LogisticsGramPricing.applies(row))charge=LogisticsGramPricing.charged(charge);
             else charge=LogisticsStepPricing.charged(row,charge);
             if(!includes(row,charge))continue;
-            BigDecimal base=LogisticsPiecePricing.applies(row)?n(row,"intervalPrice"):charge.multiply(n(row,"pricePerKg"));
+            BigDecimal base=SfPhilippinesTariff.applies(row)?SfPhilippinesTariff.base(row,charge):LogisticsPiecePricing.applies(row)?n(row,"intervalPrice"):charge.multiply(n(row,"pricePerKg"));
             matches.add(mapper.createObjectNode().put("rowIndex",current).put("base",base).put("actualWeightKg",weight).put("minChargeWeightKg",minimum).put("chargeWeightKg",charge).put("volumeWeightKg",volume)
                     .put("total",base.add(n(row,"registrationFee")).setScale(LogisticsGramPricing.ceilCny(row)?0:2,LogisticsGramPricing.ceilCny(row)?RoundingMode.CEILING:RoundingMode.HALF_UP)).put("engineVersion",VERSION));
         }
