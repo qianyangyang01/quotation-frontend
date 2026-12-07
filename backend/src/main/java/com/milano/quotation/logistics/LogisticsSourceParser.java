@@ -21,7 +21,7 @@ import javax.xml.parsers.DocumentBuilderFactory;
 /** Original workbooks are evidence, never executable instructions. No macros/evaluator/network. */
 @Service
 public class LogisticsSourceParser {
-    public static final String VERSION="sf-ph-zones-2026.12.07-v35";
+    public static final String VERSION="sf-ph-uniform-2026.12.07-v36";
     private static final Set<String> HUAHAI_CONFIRMED_UNMARKED_COUNTRIES = Set.of(
             "阿根廷", "塞浦路斯", "印度", "印度尼西亚", "墨西哥", "菲律宾", "新加坡", "土耳其", "俄罗斯", "韩国", "泰国");
     private static final String HUAHAI_MARKED_WEIGHT_CLAUSE =
@@ -274,17 +274,26 @@ public class LogisticsSourceParser {
         }
         for(var c:channels.values()) {
             if(provider.equals("顺丰")&&c.path("channelName").asText().equals(SfPhilippinesTariff.CHANNEL)){
-                var found=new HashSet<String>();
+                var zoneRates=new HashMap<String,ObjectNode>();
                 for(var value:c.path("rows"))if(SfPhilippinesTariff.applies(value)){
                     var rate=(ObjectNode)value;String zone=rate.path("zoneName").asText();
                     if(sfPostalError!=null)throw sfPostalError;
-                    if(!found.add(zone))throw AppException.unprocessable("顺丰菲律宾分区价重复："+zone);
+                    if(zoneRates.putIfAbsent(zone,rate)!=null)throw AppException.unprocessable("顺丰菲律宾分区价重复："+zone);
                     var zips=new ArrayList<String>();for(var entry:sfPostalZones.entrySet())if(entry.getValue().equals(zone))zips.add(entry.getKey());
                     if(zips.isEmpty())throw AppException.unprocessable("顺丰菲律宾缺少可达邮编："+zone);
                     rate.put("zonePostalCode",String.join(",",zips));
                 }
-                if((!found.isEmpty()||!sfPostalZones.isEmpty())&&!found.equals(SfPhilippinesTariff.ZONES))
+                if((!zoneRates.isEmpty()||!sfPostalZones.isEmpty())&&!zoneRates.keySet().equals(SfPhilippinesTariff.ZONES))
                     throw AppException.unprocessable("顺丰菲律宾须完整核对四个分区");
+                if (!zoneRates.isEmpty()) {
+                    var priceSource = zoneRates.get("PH-4");
+                    for (var rate : zoneRates.values()) {
+                        rate.set("firstWeightPrice", priceSource.get("firstWeightPrice"));
+                        rate.set("nextWeightPrice", priceSource.get("nextWeightPrice"));
+                        rate.put("priceSourceZone", "PH-4");
+                        rate.set("priceSourceRow", priceSource.get("sourceRow"));
+                    }
+                }
             }
             validateMergedSheets(c);
             LogisticsReadiness.apply(c,mapper);
