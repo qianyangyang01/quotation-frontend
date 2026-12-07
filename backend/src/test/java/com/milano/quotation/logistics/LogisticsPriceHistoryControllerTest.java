@@ -8,7 +8,7 @@ import static org.mockito.Mockito.*;
 
 class LogisticsPriceHistoryControllerTest {
     @Test void stalledWorkerHasBoundedWaitAndDoesNotStartPolling(){
-        var service=mock(LogisticsPriceHistoryService.class);var worker=mock(LogisticsPriceHistoryWorker.class);
+        var service=mock(LogisticsPriceHistoryReader.class);var worker=mock(LogisticsPriceHistoryWorker.class);
         when(worker.refresh(false)).thenReturn(new CompletableFuture<>());
         var controller=new LogisticsPriceHistoryController(service,worker);
         assertTimeoutPreemptively(java.time.Duration.ofSeconds(3),()->{
@@ -17,7 +17,7 @@ class LogisticsPriceHistoryControllerTest {
         verify(worker,times(1)).refresh(false);verifyNoInteractions(service);
     }
     @Test void databaseFailureReturnsDisplayUnavailableAndReleasesReaderSlot(){
-        var service=mock(LogisticsPriceHistoryService.class);var worker=mock(LogisticsPriceHistoryWorker.class);
+        var service=mock(LogisticsPriceHistoryReader.class);var worker=mock(LogisticsPriceHistoryWorker.class);
         when(worker.refresh(false)).thenReturn(CompletableFuture.completedFuture(null));
         when(service.snapshot()).thenThrow(new org.springframework.dao.DataAccessResourceFailureException("display missing"));
         var controller=new LogisticsPriceHistoryController(service,worker);
@@ -25,7 +25,7 @@ class LogisticsPriceHistoryControllerTest {
         verify(service,times(4)).snapshot();
     }
     @Test void concurrentReadsAreLimitedInsteadOfExhaustingRequestThreads() throws Exception {
-        var service=mock(LogisticsPriceHistoryService.class);var worker=mock(LogisticsPriceHistoryWorker.class);
+        var service=mock(LogisticsPriceHistoryReader.class);var worker=mock(LogisticsPriceHistoryWorker.class);
         var entered=new CountDownLatch(2);var pending=new CompletableFuture<Void>();
         when(worker.refresh(false)).thenAnswer(call->{entered.countDown();return pending;});
         var controller=new LogisticsPriceHistoryController(service,worker);

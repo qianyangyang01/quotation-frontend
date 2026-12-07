@@ -52,7 +52,7 @@ class LogisticsPriceHistoryPostgresTest {
   var metadata=mapper.createObjectNode().put("batchId",batch.toString()).put("basePublishedVersionId","");
   jdbc.sql("update logistics_version set payload=payload||cast(:p as jsonb) where id=:id").param("id",old).param("p",metadata.toString()).update();
   var before=source(old);
-  var first=service.snapshot().path("versions").valueStream().filter(v->old.toString().equals(v.path("id").asText())).findFirst().orElseThrow();
+  var first=new LogisticsPriceHistoryReader(dataSource,mapper).snapshot().path("versions").valueStream().filter(v->old.toString().equals(v.path("id").asText())).findFirst().orElseThrow();
   assertEquals(batch.toString(),first.path("importBatchId").asText());assertEquals("",first.path("baseVersionId").asText());
   assertEquals(before,source(old));
   var rollback=version(2,25,"published");
@@ -64,7 +64,7 @@ class LogisticsPriceHistoryPostgresTest {
   var malformed=version(4,40,"published");
   jdbc.sql("update logistics_version set payload=payload||'{\"batchId\":\"legacy-import\"}'::jsonb where id=:id").param("id",malformed).update();
   service.rebuildMissing();
-  var snapshot=service.snapshot();
+  var snapshot=new LogisticsPriceHistoryReader(dataSource,mapper).snapshot();
   for(var id:java.util.List.of(rollback,copy,malformed)){
    var projected=snapshot.path("versions").valueStream().filter(v->id.toString().equals(v.path("id").asText())).findFirst().orElseThrow();
    assertTrue(projected.path("importBatchId").isNull());
@@ -98,6 +98,20 @@ class LogisticsPriceHistoryPostgresTest {
   assertEquals(35,jdbc.sql("select (prices->'DE|1'->'全国统一'->>'price')::numeric from logistics_price_history_projection where version_id=:id").param("id",draft).query(Double.class).single());
   assertEquals(before,source(old));service.snapshot();
   assertEquals(oldCalculation,jdbc.sql("select calculated_at::text from logistics_price_history_projection where version_id=:id").param("id",old).query(String.class).single());
+ }
+ @Test void webReaderMatchesPublishedSnapshotAndRejectsMissingProjections(){
+  var reader=new LogisticsPriceHistoryReader(dataSource,mapper);
+  var original=service.snapshot();var actual=reader.snapshot();
+  for(var key:java.util.List.of("dataset","channels","importBatches","pendingVersions","versions")){
+   assertEquals(original.path(key),actual.path(key),key);
+  }
+  assertEquals(actual.path("sourceRevision"),reader.snapshot().path("sourceRevision"));
+  var next=version(2,42,"published");
+  try{
+   assertThrows(com.milano.quotation.common.AppException.class,reader::snapshot);
+   service.prepare(next);
+   assertNotEquals(actual.path("sourceRevision"),reader.snapshot().path("sourceRevision"));
+  }finally{service.rebuildMissing();}
  }
  @Test void failedPublicationRollsBackSourceAndDerivedPricesTogether(){
   UUID[] created=new UUID[1];

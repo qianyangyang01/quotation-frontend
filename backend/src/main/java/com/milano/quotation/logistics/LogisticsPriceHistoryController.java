@@ -9,10 +9,10 @@ import org.springframework.http.ResponseEntity;
 @RestController
 @PreAuthorize("hasAuthority('PERM_logistics')")
 public class LogisticsPriceHistoryController {
-    private final LogisticsPriceHistoryService history;
+    private final LogisticsPriceHistoryReader history;
     private final LogisticsPriceHistoryWorker worker;
     private final java.util.concurrent.Semaphore readers=new java.util.concurrent.Semaphore(2);
-    public LogisticsPriceHistoryController(LogisticsPriceHistoryService history,LogisticsPriceHistoryWorker worker){this.history=history;this.worker=worker;}
+    public LogisticsPriceHistoryController(LogisticsPriceHistoryReader history,LogisticsPriceHistoryWorker worker){this.history=history;this.worker=worker;}
     @GetMapping("/api/v1/logistics/price-history")
     public ResponseEntity<?> snapshot(){
         if(!readers.tryAcquire())throw unavailable();
