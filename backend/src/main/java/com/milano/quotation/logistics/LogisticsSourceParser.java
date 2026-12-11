@@ -21,7 +21,7 @@ import javax.xml.parsers.DocumentBuilderFactory;
 /** Original workbooks are evidence, never executable instructions. No macros/evaluator/network. */
 @Service
 public class LogisticsSourceParser {
-    public static final String VERSION="sf-ph-uniform-2026.12.07-v36";
+    public static final String VERSION="fanzhirun-us-cents-2026.12.11-v37";
     private static final Set<String> HUAHAI_CONFIRMED_UNMARKED_COUNTRIES = Set.of(
             "阿根廷", "塞浦路斯", "印度", "印度尼西亚", "墨西哥", "菲律宾", "新加坡", "土耳其", "俄罗斯", "韩国", "泰国");
     private static final String HUAHAI_MARKED_WEIGHT_CLAUSE =
@@ -459,6 +459,7 @@ public class LogisticsSourceParser {
             }
             var target=selected(source,"帆之润",name,code,start,channels);
             if(target==null)continue;
+            boolean settleInCents="美国小包-特惠普货".equals(target.path("channelName").asText());
             if(!target.path("rows").isEmpty())issue(target,start+1,"渠道代码","多个价格区块指向同一公司渠道，需核对本次应使用的产品","error");
             if(codes.size()>1)issue(target,start+1,"渠道代码","同一价格区块出现多个产品代码，需核对名称和代码归属","error");
             var headers=List.of("国家","渠道名称","可走货属性","重量区间","KG运费","处理费","参考时效","备注");
@@ -487,7 +488,7 @@ public class LogisticsSourceParser {
                 var volume=Pattern.compile("(?i)cm/([0-9]+)").matcher(note);
                 int divisor=volume.find()?Integer.parseInt(volume.group(1)):0;
                 if(divisor<=0){issue(target,r+1,"体积","缺少明确的体积重系数","error");continue;}
-                var row=mapper.createObjectNode().put("currency","CNY").put("pricingModel",LogisticsGramPricing.CEIL_CNY_MODEL)
+                var row=mapper.createObjectNode().put("currency","CNY").put("pricingModel",settleInCents ? LogisticsGramPricing.MODEL : LogisticsGramPricing.CEIL_CNY_MODEL)
                         .put("areaName","美国").put("countryCode","US").put("zoneName","").put("originRegion","")
                         .put("allowedMarks",target.path("logisticsAttribute").asText("普货、服装"))
                         .put("weightFromKg",from).put("weightToKg",to).put("weightFromInclusive",true).put("weightToInclusive",true)
@@ -496,9 +497,11 @@ public class LogisticsSourceParser {
                         .put("sourceCountryCell",source.address(r,0)).put("sourceWeightRange",source.text(r,3)).put("sourceWeightCell",source.address(r,3))
                         .put("sourcePriceCell",source.address(r,4)).put("sourceFeeCell",source.address(r,5)).put("sourceFeeLabel","处理费")
                         .put("sourceMinimumWeightKind","note").put("sourceMinimumWeightText",source.text(r,7)).put("sourceMinimumWeightCell",source.address(r,7))
-                        .put("sourceRoundingConfirmation","沿用已确认渠道计费：重量按1g向上进位，公斤价乘计费重量加一次处理费，合计向上取整到人民币元")
+                        .put("sourceRoundingConfirmation",settleInCents
+                                ? "2026-12-11 用户确认：重量按1g进位，公斤价乘计费重量加一次处理费，运费按人民币分四舍五入"
+                                : "沿用已确认渠道计费：重量按1g向上进位，公斤价乘计费重量加一次处理费，合计向上取整到人民币元")
                         .put("sourceServiceConfirmation","沿用已确认渠道服务范围：包税、全邮编、普货和服装")
-                        .put("notes","包税、全邮编。重量按1g进位，运费合计向上取整到元。起重、体积重和时效以本次原表为准。");
+                        .put("notes","包税、全邮编。重量按1g进位，"+(settleInCents ? "运费合计保留到分。" : "运费合计向上取整到元。")+"起重、体积重和时效以本次原表为准。");
                 for(int c:List.of(4,5))if(source.cell(r,c)!=null&&(source.cell(r,c).getCellType()==CellType.FORMULA||source.formulaCells.contains(source.cell(r,c))))
                     issue(target,r+1,"价格","价格公式需先核对，禁止使用缓存结果发布","error");
                 numeric(row,"pricePerKg",source,r,4,target,false);numeric(row,"registrationFee",source,r,5,target,false);

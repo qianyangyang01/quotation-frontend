@@ -16,7 +16,10 @@ class FanzhirunSourceTest {
     final ObjectMapper mapper=new ObjectMapper();
     final LogisticsSourceParser parser=new LogisticsSourceParser(mapper,new LogisticsWorkbookService(mapper));
     ObjectNode parse(byte[] bytes)throws Exception {
-        var config=(ObjectNode)mapper.readTree(Files.readString(Path.of("../scripts/logistics/fanzhirun-company-channel.json")));
+        return parse(bytes,Path.of("../scripts/logistics/fanzhirun-company-channel.json"));
+    }
+    ObjectNode parse(byte[] bytes,Path scope)throws Exception {
+        var config=(ObjectNode)mapper.readTree(Files.readString(scope));
         CompanyChannelService.validate(config.path("entries"));
         var result=parser.parse(bytes,"帆之润-价格.xls",new CompanyChannelScope(config));
         assertEquals(1,result.path("channels").size(),result.toPrettyString());return (ObjectNode)result.path("channels").get(0);
@@ -37,7 +40,7 @@ class FanzhirunSourceTest {
         var c=parse(fixture());assertTrue(c.path("pricingReady").asBoolean(),c.toPrettyString());assertEquals(5,c.path("rows").size());
         assertEquals("普货、服装",c.path("logisticsAttribute").asText());
         var engine=new LogisticsBillingEngine(mapper);
-        for(double[] sample:new double[][]{{.000001,21},{.05,21},{.2,30},{.200001,30},{.45,45},{.450001,51},{.7,70},{.700001,66},{1,88},{1.000001,89},{3,240}})
+        for(double[] sample:new double[][]{{.000001,20.10},{.05,20.10},{.2,29.40},{.200001,29.46},{.45,44.90},{.450001,50.28},{.7,69.20},{.700001,65.28},{1,88},{1.000001,88.08},{3,240}})
             assertEquals(sample[1],engine.calculate(c.path("rows"),mapper.createObjectNode().put("country","US").put("weightKg",sample[0])).path("total").asDouble());
     }
     @Test void missingCellsConflictsAndExtraPriceRowsFailClosed()throws Exception {
@@ -88,7 +91,7 @@ class FanzhirunSourceTest {
     @Test @EnabledIfSystemProperty(named="fanzhirun.package",matches=".+")
     void originalWorkbookRatesAndEveryGramMatchIndependentExtraction()throws Exception {
         var p=Path.of(System.getProperty("fanzhirun.package"));var raw=Files.readAllBytes(p.resolve("source.xls"));
-        var e=mapper.readTree(Files.readString(p.resolve("expected.json")));var c=parse(raw);Files.writeString(p.resolve("parsed.json"),c.toPrettyString());
+        var e=mapper.readTree(Files.readString(p.resolve("expected.json")));var c=parse(raw,p.resolve("company.json"));Files.writeString(p.resolve("parsed.json"),c.toPrettyString());
         assertTrue(c.path("pricingReady").asBoolean(),c.toPrettyString());assertEquals(5,c.path("rows").size());
         assertEquals(e.path("sha256").asText(),HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(raw)));
         for(var expected:e.path("rows")){
@@ -99,7 +102,8 @@ class FanzhirunSourceTest {
         for(int gram=1;gram<=3000;gram++){
             var w=BigDecimal.valueOf(Math.max(50,gram),3);
             var r=e.path("rows").valueStream().filter(x->w.compareTo(x.path("weightFromKg").decimalValue())>=0&&w.compareTo(x.path("weightToKg").decimalValue())<=0).findFirst().orElseThrow();
-            var amount=w.multiply(r.path("pricePerKg").decimalValue()).add(r.path("registrationFee").decimalValue()).setScale(0,RoundingMode.CEILING);
+            var subtotal=w.multiply(r.path("pricePerKg").decimalValue()).add(r.path("registrationFee").decimalValue());
+            var amount=r.path("pricingModel").asText().equals("per-kg-1g") ? subtotal.setScale(2,RoundingMode.HALF_UP) : subtotal.setScale(0,RoundingMode.CEILING);
             assertEquals(0,amount.compareTo(engine.calculate(c.path("rows"),mapper.createObjectNode().put("country","US").put("weightKg",BigDecimal.valueOf(gram,3))).path("total").decimalValue()));
         }
         var cases=mapper.readTree(Files.readString(p.resolve("billing-cases.json")));
