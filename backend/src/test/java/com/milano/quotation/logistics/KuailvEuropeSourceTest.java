@@ -40,7 +40,7 @@ class KuailvEuropeSourceTest {
         assertEquals("保健品",a.path("logisticsAttribute").asText());assertFalse(a.path("etaReady").asBoolean());
         for(var r:a.path("rows")){assertEquals("DE",r.path("countryCode").asText());assertEquals(0,r.path("etaMinDays").asInt());assertEquals("missing",r.path("etaStatus").asText());assertEquals(.001,r.path("minChargeWeightKg").asDouble());}
         var engine=new LogisticsBillingEngine(mapper);
-        for(var pair:new double[][]{{.00001,28},{1,97},{1.000001,99},{30,2070}})assertEquals(pair[1],engine.calculate(a.path("rows"),mapper.createObjectNode().put("country","DE").put("weightKg",pair[0])).path("total").asDouble());
+        for(var pair:new double[][]{{.00001,27.07},{1,97},{1.000001,98.07},{30,2070}})assertEquals(pair[1],engine.calculate(a.path("rows"),mapper.createObjectNode().put("country","DE").put("weightKg",pair[0])).path("total").asDouble());
         assertThrows(RuntimeException.class,()->engine.calculate(a.path("rows"),mapper.createObjectNode().put("country","GB").put("weightKg",1)));
     }
     @Test void missingPricesRangesCountriesAndDuplicateColumnsBlockInsteadOfGuessing()throws Exception {
@@ -77,7 +77,7 @@ class KuailvEuropeSourceTest {
             for(var charged:List.of(start,hi,start.add(hi).divide(BigDecimal.TWO).setScale(3,RoundingMode.CEILING))) {
                 for(var input:List.of(charged,charged.subtract(new BigDecimal(".0005")))) {
                     if(input.signum()<=0)continue;
-                    var price=charged.multiply(expected.path("pricePerKg").decimalValue()).add(expected.path("registrationFee").decimalValue()).setScale(0,RoundingMode.CEILING);
+                    var price=charged.multiply(expected.path("pricePerKg").decimalValue()).add(expected.path("registrationFee").decimalValue()).setScale(2,RoundingMode.HALF_UP);
                     var result=engine.calculate(c.path("rows"),mapper.createObjectNode().put("country",actual.path("countryCode").asText()).put("weightKg",input));
                     assertEquals(0,price.compareTo(result.path("total").decimalValue()),expected+" weight="+input);cases++;
                 }
@@ -87,7 +87,7 @@ class KuailvEuropeSourceTest {
         var output=Path.of("../artifacts/kuailv-eu-special-20261111/parsed.json");Files.writeString(output,c.toPrettyString());
         for(var code:List.of("GB","NO","CH","RS","US"))assertThrows(RuntimeException.class,()->engine.calculate(c.path("rows"),mapper.createObjectNode().put("country",code).put("weightKg",.5)));
         assertEquals(4596,engine.calculate(c.path("rows"),mapper.createObjectNode().put("country","MT").put("weightKg",20)).path("total").asInt());
-        assertEquals(287,engine.calculate(c.path("rows"),mapper.createObjectNode().put("country","RO").put("weightKg",3)).path("total").asInt());
+        assertEquals(286.50,engine.calculate(c.path("rows"),mapper.createObjectNode().put("country","RO").put("weightKg",3)).path("total").asDouble());
         var us=parser.parse(bytes,"快驴欧洲小包-包税VIP.xlsx",new KuailvSpecialLineTest().scope(true));assertEquals(2,us.path("channels").size());
         for(var channel:us.path("channels")){assertTrue(channel.path("quoteReady").asBoolean(),channel.toPrettyString());assertEquals(6,channel.path("rows").size());}
     }

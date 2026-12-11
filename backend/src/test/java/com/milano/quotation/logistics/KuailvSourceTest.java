@@ -61,11 +61,11 @@ class KuailvSourceTest {
         var engine=new LogisticsBillingEngine(mapper);
         for(int grams=1;grams<=5000;grams++) {
             int tier=0;while(grams>ENDS[tier])tier++;
-            // Independent integer arithmetic: ceil(grams * yuan/kg / 1000 + fee).
-            int expected=(grams*rates[tier]+999)/1000+fees[tier];
+            // Compute cents independently from integer grams and the per-kilogram rate.
+            double expected=((grams*rates[tier]+5)/10+fees[tier]*100)/100.0;
             for(var weight:List.of(BigDecimal.valueOf(grams,3),BigDecimal.valueOf(grams,3).subtract(new BigDecimal("0.0005")))) {
                 var result=engine.calculate(channel.path("rows"),mapper.createObjectNode().put("country","US").put("weightKg",weight));
-                assertEquals(expected,result.path("total").asInt(),weight.toString());assertEquals(tier,result.path("rowIndex").asInt());
+                assertEquals(expected,result.path("total").asDouble(),weight.toString());assertEquals(tier,result.path("rowIndex").asInt());
                 assertEquals(BigDecimal.valueOf(grams,3).doubleValue(),result.path("chargeWeightKg").asDouble());
             }
         }

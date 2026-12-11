@@ -65,17 +65,17 @@ class KuailvWorkflowPostgresTest {
         String destination=europe?"DE":"US";
         var projected=query.publishedRules(null,null,List.of(destination),List.of()).rules().stream().filter(r->r.path("relations").valueStream().anyMatch(rel->rel.path("channel").asText().equals(name))).findFirst().orElseThrow().path("prices");
         var row=projected.get(0);
-        assertEquals("per-kg-1g-ceil-cny",row.path("pricingModel").asText());
+        assertEquals("per-kg-1g",row.path("pricingModel").asText());
         var exported=new LogisticsExportService(jdbc,mapper).prices(guard.activeId(),version,"","","");
         var roundtrip=parser.parse(exported,"快驴标准模板.xlsx").path("channels").get(0);
         assertEquals(europe?2:6,roundtrip.path("rows").size());assertTrue(roundtrip.path("quoteReady").asBoolean(),roundtrip.toPrettyString());
-        for(var price:roundtrip.path("rows"))assertEquals("per-kg-1g-ceil-cny",price.path("pricingModel").asText());
-        assertEquals(europe?28:24,new LogisticsBillingEngine(mapper).calculate(mapper.createArrayNode().add(row),mapper.createObjectNode().put("country",destination).put("weightKg",.0005)).path("total").asInt());
-        assertEquals(europe?59:specialLine?64:61,new LogisticsBillingEngine(mapper).calculate(projected,mapper.createObjectNode().put("country",destination).put("weightKg",.453)).path("total").asInt());
+        for(var price:roundtrip.path("rows"))assertEquals("per-kg-1g",price.path("pricingModel").asText());
+        assertEquals(europe?27.07:23.09,new LogisticsBillingEngine(mapper).calculate(mapper.createArrayNode().add(row),mapper.createObjectNode().put("country",destination).put("weightKg",.0005)).path("total").asDouble());
+        assertEquals(europe?58.71:specialLine?63.77:60.86,new LogisticsBillingEngine(mapper).calculate(projected,mapper.createObjectNode().put("country",destination).put("weightKg",.453)).path("total").asDouble());
         if(europe){assertEquals(0,row.path("etaMinDays").asInt());assertEquals("missing",row.path("etaStatus").asText());}
-        jdbc.sql("update logistics_billing_acceptance set engine_version='logistics-billing-v9' where version_id=:id").param("id",version).update();
-        assertFalse(guard.quoteReady(version),"Older approvals cannot authorize monetary rounding");
-        jdbc.sql("update logistics_billing_acceptance set engine_version='logistics-billing-v10' where version_id=:id").param("id",version).update();assertTrue(guard.quoteReady(version));
+        jdbc.sql("update logistics_billing_acceptance set engine_version='logistics-billing-v6' where version_id=:id").param("id",version).update();
+        assertFalse(guard.quoteReady(version),"Approval predating gram pricing must not authorize these rows");
+        jdbc.sql("update logistics_billing_acceptance set engine_version='logistics-billing-v7' where version_id=:id").param("id",version).update();assertTrue(guard.quoteReady(version));
         assertEquals(before,jdbc.sql("select to_jsonb(q)::text from quotation_record q where id=:id").param("id",saved).query(String.class).single());
         var repeat=imports.upload(guard.activeId(),List.of(new MockMultipartFile("files","快驴.xlsx","application/octet-stream",source)),"QA",UUID.randomUUID().toString(),true);
         assertEquals("unchanged",imports.get(UUID.fromString(repeat.path("id").asText())).path("payload").path("results").get(0).path("status").asText());

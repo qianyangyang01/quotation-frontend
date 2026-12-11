@@ -15,11 +15,11 @@ function rule(model = 'per-kg-1g-ceil-cny', kiloRates = rates, ticketFees = fees
       weightToInclusive: true, minChargeWeightKg: .001, pricePerKg: kiloRates[i]!, registrationFee: ticketFees[i]!,
       etaMinDays: 10, etaMaxDays: 18, allowedMarks: '保健品' })) }
 }
-it.each([{ name: '商派', rates, fees }, { name: '专线', rates: [90, 90, 93, 93, 96, 96], fees: [23, 23, 23, 21, 18, 15] }])('rounds $name weight before tier selection and complete freight upwards to CNY across every gram', ({ rates, fees }) => {
-  const channel = rule('per-kg-1g-ceil-cny', rates, fees)
+it.each([{ name: '商派', rates, fees }, { name: '专线', rates: [90, 90, 93, 93, 96, 96], fees: [23, 23, 23, 21, 18, 15] }])('rounds $name weight to grams and settles freight to cents', ({ rates, fees }) => {
+  const channel = rule('per-kg-1g', rates, fees)
   for (let grams = 1; grams <= 5000; grams++) {
     const i = ends.findIndex(end => grams <= Math.round(end * 1000))
-    const expected = Math.floor((grams * rates[i]! + 999) / 1000) + fees[i]!
+    const expected = (Math.round(grams * rates[i]! / 10) + fees[i]! * 100) / 100
     for (const weight of [grams / 1000, (grams * 10 - 5) / 10000]) {
       expect(calculateLogisticsFee(channel, 'US', weight, ['保健品'])).toMatchObject({ total: expected, chargeWeightKg: grams / 1000 })
     }

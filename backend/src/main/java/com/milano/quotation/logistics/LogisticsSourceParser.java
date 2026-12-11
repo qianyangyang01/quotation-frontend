@@ -21,7 +21,7 @@ import javax.xml.parsers.DocumentBuilderFactory;
 /** Original workbooks are evidence, never executable instructions. No macros/evaluator/network. */
 @Service
 public class LogisticsSourceParser {
-    public static final String VERSION="fanzhirun-us-cents-2026.12.11-v37";
+    public static final String VERSION="fanzhirun-kuailv-cents-2026.12.11-v37";
     private static final Set<String> HUAHAI_CONFIRMED_UNMARKED_COUNTRIES = Set.of(
             "阿根廷", "塞浦路斯", "印度", "印度尼西亚", "墨西哥", "菲律宾", "新加坡", "土耳其", "俄罗斯", "韩国", "泰国");
     private static final String HUAHAI_MARKED_WEIGHT_CLAUSE =
@@ -821,14 +821,14 @@ public class LogisticsSourceParser {
             if(KuailvEuropeSourceRules.EXCLUDED.contains(code)){source.filteredOtherRows.put(r,"用户限定欧盟国家，排除非欧盟目的地："+rawCountry);continue;}
             source.parsedRows.add(r);
             if(!KuailvEuropeSourceRules.EU.contains(code)){issue(target,r+1,"国家","欧洲小包国家缺失或不在确认的欧盟范围："+rawCountry,"error");continue;}
-            var row=mapper.createObjectNode().put("currency","CNY").put("pricingModel",LogisticsGramPricing.CEIL_CNY_MODEL)
+            var row=mapper.createObjectNode().put("currency","CNY").put("pricingModel",LogisticsGramPricing.MODEL)
                     .put("areaName",countryName(rawCountry)).put("countryCode",code).put("zoneName","").put("originRegion","")
                     .put("sourceCountry",rawCountry).put("sourceCountryCode",code).put("sourceCountryCell",source.address(r,country))
                     .put("sourceWeightRange",source.text(r,weight)).put("sourceWeightCell",source.address(r,weight))
                     .put("sourcePriceCell",source.address(r,rate)).put("sourceFeeCell",source.address(r,fee)).put("sourceFeeLabel",source.text(header,fee))
                     .put("volumetric",true).put("volumeDivisor",10000)
                     .put("notes","用户指定：仅欧盟、保健品、免税、可发种子。原表尺寸、邮编、偏远和特殊操作费用说明保留供核对。")
-                    .put("sourceRoundingConfirmation","2026-11-11 用户确认：重量按1g向上进位，公斤价乘计费重量加一次挂号费后，运费向上取整到人民币元")
+                    .put("sourceRoundingConfirmation","2026-12-11 用户确认：重量按1g进位，公斤价乘计费重量加一次挂号费，运费按人民币分四舍五入")
                     .put("sourceEtaConfirmation","2026-11-11 用户确认：时效没有就不写，不借用美国时效");
             try {
                 var band=KuailvEuropeSourceRules.band(source.text(r,weight));
@@ -918,7 +918,7 @@ public class LogisticsSourceParser {
                 source.filteredOtherRows.put(r,"非当前指定的"+channelName+"渠道");continue;
             }
             source.parsedRows.add(r);
-            var row=mapper.createObjectNode().put("currency","CNY").put("pricingModel",LogisticsGramPricing.CEIL_CNY_MODEL)
+            var row=mapper.createObjectNode().put("currency","CNY").put("pricingModel",LogisticsGramPricing.MODEL)
                     .put("areaName","美国").put("countryCode","US").put("zoneName","").put("originRegion","")
                     .put("sourceCountry",channelName+"渠道目的地").put("sourceCountryCode","US")
                     .put("sourceChannel",label).put("sourceChannelCell",source.address(r,name))
@@ -933,7 +933,7 @@ public class LogisticsSourceParser {
             numeric(row,"pricePerKg",source,r,rate,target,false);numeric(row,"registrationFee",source,r,fee,target,false);
             if(eta>=0){var transit=parseEta(source.text(r,eta),source.address(r,eta));if(transit!=null)applyEta(row,transit,"row");}
             row.put("notes","按用户指定映射为保健品；原表发货属性："+source.text(r,attribute));
-            row.put("sourceRoundingConfirmation","2026-11-10 用户确认：重量按1g向上进位，公斤价乘计费重量加每票处理费后，运费向上取整到元");
+            row.put("sourceRoundingConfirmation","2026-12-11 用户确认：重量按1g进位，公斤价乘计费重量加一次处理费，运费按人民币分四舍五入");
             add(target,row,source,r,file);
         }
         target.put("sourceNotes",String.join("\n",notes));
