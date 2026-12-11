@@ -34,7 +34,15 @@ public class PurchaseProductController {
     @GetMapping("/stats") @PreAuthorize("hasAnyAuthority('PERM_purchase','PERM_quote','PERM_allRecords')") ApiResponse<PurchaseProductService.Stats> stats(){return ApiResponse.ok(products.stats());}
     @GetMapping("/analytics-catalog") @PreAuthorize("hasAuthority('PERM_allRecords')")
     ApiResponse<PurchaseProductService.AnalyticsCatalog> analyticsCatalog(){return ApiResponse.ok(products.analyticsCatalog());}
-    @GetMapping("/{sku}") @PreAuthorize("hasAnyAuthority('PERM_purchase','PERM_quote','PERM_allRecords')") ApiResponse<JsonNode> get(@PathVariable String sku){return ApiResponse.ok(products.get(sku));}
+    @GetMapping("/{sku}") @PreAuthorize("hasAnyAuthority('PERM_purchase','PERM_quote','PERM_allRecords')")
+    ApiResponse<JsonNode> get(@PathVariable String sku) {
+        try {
+            return ApiResponse.ok(products.get(sku));
+        } catch (com.milano.quotation.common.AppException error) {
+            if (error.status().value() == 404) throw com.milano.quotation.common.AppException.notFound("采购数据里没有这个 SKU：" + sku);
+            throw error;
+        }
+    }
     @GetMapping("/{sku}/history") @PreAuthorize("hasAuthority('PERM_purchase')") ApiResponse<PageResponse<PurchaseHistoryService.Entry>> history(@PathVariable String sku,@RequestParam(defaultValue="0") int page,@RequestParam(defaultValue="10") int size) {
         return ApiResponse.ok(PageResponse.from(products.history(sku,PageRequest.of(Math.max(0,page),Math.max(1,Math.min(size,50))))));
     }

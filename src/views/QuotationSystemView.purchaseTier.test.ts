@@ -7,7 +7,7 @@ afterEach(clearPricingTestPermissions)
 import View from './QuotationSystemView.vue'
 import type { BundleQuoteItem, QuotationMode, QuotationProduct } from '@/components/quotation/types'
 import { loadPurchaseProduct, type PurchaseProductRecord } from '@/data/purchaseStore'
-import { api } from '@/services/http'
+import { api, ApiError } from '@/services/http'
 import { clearFinanceSettingsCache } from '@/services/financeSettings'
 import type { QuotationDraftPayload } from '@/services/quotationDrafts'
 import { replaceLogisticsRules, type LogisticsRule } from '@/data/logistics'
@@ -117,6 +117,42 @@ async function selectTier(value: string) {
   select.dispatchEvent(new Event('change', { bubbles: true }))
   await nextTick()
 }
+
+it('separates missing records from blank tax points in a bundle and clears each warning after a successful lookup', async () => {
+  purchaseOverride = { taxPoint: null }
+  await mount('bundle')
+  state.addBundleItem()
+  const item = state.bundleItems.at(-1)!
+  item.sku = 'ZS2600652'
+  const query = () => state.queryBundleItem(item, { loadLogistics: false, announce: false })
+  expect(state.purchaseTaxBlockReason).toContain('请先查询采购数据：ZS2600652')
+  vi.mocked(api.get).mockRejectedValueOnce(new ApiError('商品不存在', 404, 'NOT_FOUND', 'test'))
+  await query()
+  const alertText = () => host.querySelector('.logistics-load-panel[role="alert"]')?.textContent
+  expect(alertText()).toContain('采购数据里没有这个 SKU：ZS2600652')
+  expect(alertText()).toContain(`采购票点为空：${record.sku}`)
+  vi.mocked(api.get).mockRejectedValueOnce(new ApiError('读取失败', 503, 'UNAVAILABLE', 'test'))
+  await query()
+  expect(item.status).toBe('读取失败')
+  expect(alertText()).not.toContain('采购数据里没有这个 SKU')
+  vi.mocked(api.get).mockResolvedValueOnce({ ...record, sku: item.sku, taxPoint: 0 })
+  await query()
+  expect(state.purchaseTaxBlockReason).toBe(`采购票点为空：${record.sku}`)
+  purchaseOverride = { taxPoint: 0 }
+  await state.queryBundleItem(state.bundleItems[0]!, { loadLogistics: false, announce: false })
+  expect(state.purchaseTaxBlockReason).toBe('')
+})
+
+it('shows the lookup result for the newly entered single SKU', async () => {
+  await mount('single')
+  state.skuSearch = 'ZS2600652'
+  vi.mocked(api.get).mockRejectedValueOnce(new ApiError('商品不存在', 404, 'NOT_FOUND', 'test'))
+  await state.queryProduct()
+  expect(state.purchaseTaxBlockReason).toBe('采购数据里没有这个 SKU：ZS2600652')
+  vi.mocked(api.get).mockResolvedValueOnce({ ...record, sku: state.skuSearch, taxPoint: null })
+  await state.queryProduct()
+  expect(state.purchaseTaxBlockReason).toBe('采购票点为空：ZS2600652')
+})
 
 it.each(['', '少量现货，7天补货', '无货'])('keeps optional stock notes in single and bundle quotations without changing costs: %s', async stockStatus => {
   purchaseOverride = { stockStatus }

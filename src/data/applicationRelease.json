@@ -1,14 +1,14 @@
 {
-  "version": "quotation-2026.12.07-04-sf-ph-uniform",
-  "publishedOn": "2026-12-07",
+  "version": "quotation-2026.12.11-02-sku-purchase-hints",
+  "publishedOn": "2026-12-11",
   "policy": "optional",
   "requiredEpoch": "notice-v1",
-  "title": "顺丰菲律宾分区运费",
+  "title": "采购 SKU 查询提示",
   "features": [
     {
-      "title": "菲律宾四区首重与续重",
-      "description": "顺丰国际电商专递-CD 的菲律宾四区可达邮编统一按 PH-4 折后价报价。首重 100 克 17.48 元，超出部分每满或不足 100 克加 8 元，限重 30 公斤。",
-      "location": "业务报价 · 顺丰国际电商专递-CD"
+      "title": "区分缺少 SKU 和采购票点",
+      "description": "查询报价时，分别列出采购数据中查不到的 SKU 和尚未填写采购票点的 SKU。",
+      "location": "业务报价 · 商品查询"
     }
   ]
 }

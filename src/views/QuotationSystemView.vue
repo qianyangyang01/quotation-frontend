@@ -49,7 +49,7 @@ import { buildQuotationWeightSnapshot, parseSpecialPackagingGrams, SPECIAL_PACKA
 import { draftSelection, migrateDraftMatrix, loadQuotationDraft, saveQuotationDraft, type DraftChannelSelection, type QuotationDraftPayload } from '@/services/quotationDrafts'
 import { applyCommissionThreshold, parseCommissionThreshold, COMMISSION_THRESHOLD_ERROR } from '@/services/quotationCommission'
 import { validateQuotationConditions } from '@/services/quotationValidation'
-import { pendingPurchaseInvoiceSkus, purchaseInvoicePending, PURCHASE_INVOICE_PENDING_MESSAGE } from '@/services/purchaseInvoiceConfirmation'
+import { purchaseInvoicePending, PURCHASE_INVOICE_PENDING_MESSAGE } from '@/services/purchaseInvoiceConfirmation'
 import { logisticsRebuilding, buildQuoteLogisticsCountryQuery, loadPublishedLogisticsManifest, loadPublishedLogisticsRules, loadPublishedLogisticsRuleCatalog } from '@/data/publishedLogisticsRepository'
 import { loadQuotationWorkspaceConfiguration } from '@/services/quotationWorkspaceBootstrap'
 import { loadQuotationReadiness, type QuotationReadiness } from '@/services/quotationReadiness'
@@ -93,7 +93,7 @@ import {
   bundlePackagingWeight as calculateBundlePackagingWeight,
   bundlePurchaseCost as calculateBundlePurchaseCost,
   hasQuotationProduct,
-  missingPurchaseTaxPointSkus,
+  purchaseQuotationIssues,
   monthlySalesTierLabel as calculateMonthlySalesTierLabel,
   normalizedQuoteQuantity,
   normalizePurchaseTier,
@@ -297,6 +297,7 @@ function keepExistingDraft() {
   finishReissueRequest()
 }
 const purchaseRecords = ref<PurchaseProductRecord[]>([])
+const missingPurchaseSkus = reactive(new Set<string>())
 const financePolicies = shallowRef(loadFinanceChannelPolicies())
 const financeCountrySettings = ref(loadFinanceCountrySettings())
 const financeSurchargeSettings = ref(loadFinanceSurchargeSettings())
@@ -509,10 +510,15 @@ const bundleFreightWarnings = computed(() => Object.fromEntries(bundleItems.valu
     ? getDomesticFreightWarning(source, item.purchaseTier) : null
   return [item.id, warning]
 })))
-const missingTaxPointSkus = computed(() => missingPurchaseTaxPointSkus(
-  isBundleQuotation(quoteMode.value) ? bundleItems.value.map(item => item.sku) : [products.value[0]?.sku || ''], purchaseRecords.value))
-const pendingInvoiceSkus = computed(() => pendingPurchaseInvoiceSkus(
-  isBundleQuotation(quoteMode.value) ? bundleItems.value.map(item => item.sku) : [products.value[0]?.sku || ''], purchaseRecords.value))
+const purchaseIssues = computed(() => {
+  if (isSingleQuotation(quoteMode.value) && purchaseQueryError.value) return [purchaseQueryError.value]
+  const skus = activePurchaseSkus()
+  if (isSingleQuotation(quoteMode.value) && !skus.length && skuSearch.value) {
+    const sku = skuSearch.value.replace(/\s+/g, '').toUpperCase()
+    if (missingPurchaseSkus.has(sku) || purchaseRecords.value.some(record => record.sku === sku)) skus.push(sku)
+  }
+  return purchaseQuotationIssues(skus, purchaseRecords.value, missingPurchaseSkus)
+})
 const purchaseInvoiceNotice = ref<string[]>([])
 function blockPendingPurchaseInvoice(record: PurchaseProductRecord) {
   if (!purchaseInvoicePending(record)) return false
@@ -520,11 +526,7 @@ function blockPendingPurchaseInvoice(record: PurchaseProductRecord) {
   purchaseInvoiceNotice.value = [...new Set([...purchaseInvoiceNotice.value, record.sku])]
   return true
 }
-const purchaseTaxBlockReason = computed(() => manualMode.value ? '' : pendingInvoiceSkus.value.length
-  ? `${PURCHASE_INVOICE_PENDING_MESSAGE} SKU：${pendingInvoiceSkus.value.join('、')}`
-  : !missingTaxPointSkus.value.length ? '' : isBundleQuotation(quoteMode.value)
-  ? `组合商品采购票点为空，请补齐后报价：${missingTaxPointSkus.value.join('、')}`
-  : '该商品采购票点为空，请补齐后报价')
+const purchaseTaxBlockReason = computed(() => purchaseIssues.value.join('；'))
 function normalizedBundleSets(value: number) { return normalizedQuoteQuantity(value) }
 function bundlePurchaseCost(sets = 1) {
   return calculateBundlePurchaseCost(bundleItems.value, purchaseRecords.value, monthlySalesEstimate.value, sets)
@@ -669,15 +671,14 @@ async function queryProduct() {
     rememberPurchase(remote); candidates = [remote]
   } catch (error) {
     if (controller.signal.aborted) return
-    if (request !== productQueryGeneration) return
-    purchaseQueryError.value = error instanceof Error ? error.message : '采购资料读取失败，请重试'
+    if (request !== productQueryGeneration || skuSearch.value.trim().toUpperCase().replace(/\s+/g, '') !== normalizedSku || !isSingleQuotation(quoteMode.value)) return
+    purchaseQueryError.value = purchaseLookupError(normalizedSku, error)
     toast(purchaseQueryError.value)
     return
   } finally { if (request === productQueryGeneration) productQueryBusy.value = false }
   if (candidates.some(blockPendingPurchaseInvoice)) return
   const matches = candidates.filter(item => item.quoteReady)
-  if (!matches.length && candidates.length) { purchaseQueryError.value = purchaseQuoteBlockingMessage(candidates[0]); toast(purchaseQueryError.value); return }
-  if (!matches.length) { toast(`未找到可报价 SKU：${skuSearch.value}，请确认采购资料已完整保存`); return }
+  if (!matches.length) { purchaseQueryError.value = purchaseQuotationIssues([normalizedSku], candidates, missingPurchaseSkus).join('；'); toast(purchaseQueryError.value); return }
   const p = products.value[0]
   const restoredManualWeight = draftNeedsQuery.value && p.sku === normalizedSku && p.weightSource === 'manual' ? p.manualWeight : undefined
   applyPurchaseRecord(p, matches[0])
@@ -709,14 +710,28 @@ async function queryBundleItem(item: BundleQuoteItem, options: { loadLogistics?:
   const generation = (bundleQueryGenerations.get(item) || 0) + 1
   bundleQueryGenerations.set(item, generation)
   delete bundleFreightSources.value[item.id]
-  let record: PurchaseProductRecord | undefined
+  let record: PurchaseProductRecord
+  const isCurrentQuery = () => isBundleQuotation(quoteMode.value) && bundleQueryGenerations.get(item) === generation
+    && bundleItems.value.includes(item) && item.sku.trim().toUpperCase().replace(/\s+/g, '') === normalizedSku
   try { record = await loadPurchaseProduct(normalizedSku) }
-  catch (error) { toast(error instanceof Error ? error.message : '采购资料读取失败，请重试'); return false }
-  if (!isBundleQuotation(quoteMode.value) || bundleQueryGenerations.get(item) !== generation || !bundleItems.value.includes(item) || item.sku.trim().toUpperCase().replace(/\s+/g, '') !== normalizedSku) return false
+  catch (error) {
+    if (isCurrentQuery()) {
+      item.status = purchaseLookupError(normalizedSku, error)
+      toast(item.status)
+    }
+    return false
+  }
+  if (!isCurrentQuery()) return false
   rememberPurchase(record)
-  if (!record) { toast(`未在采购资料中找到 SKU：${item.sku}`); return false }
-  if (blockPendingPurchaseInvoice(record)) return false
-  if (!record.quoteReady) { toast(purchaseQuoteBlockingMessage(record)); return false }
+  if (blockPendingPurchaseInvoice(record)) {
+    item.status = purchaseQueryError.value
+    return false
+  }
+  if (!record.quoteReady) {
+    item.status = purchaseQuotationIssues([normalizedSku], [record], missingPurchaseSkus).join('；')
+    toast(item.status)
+    return false
+  }
   const duplicate = bundleItems.value.find(other => other.id !== item.id && other.sku === record.sku)
   if (duplicate) {
     duplicate.quantityPerSet += normalizedBundleSets(item.quantityPerSet)
@@ -1001,7 +1016,17 @@ async function changeLogisticsAttribute(p: Product, attribute: string) {
 }
 async function retryQuoteLogistics() { await ensureQuoteLogistics(products.value[0]) }
 function rememberPurchase(record: PurchaseProductRecord) {
+  missingPurchaseSkus.delete(record.sku)
   purchaseRecords.value = [record, ...purchaseRecords.value.filter(item => item.sku !== record.sku)]
+}
+function purchaseLookupError(sku: string, error: unknown) {
+  purchaseRecords.value = purchaseRecords.value.filter(record => record.sku !== sku)
+  if (error instanceof ApiError && error.status === 404 && error.code === 'NOT_FOUND') {
+    missingPurchaseSkus.add(sku)
+    return `采购数据里没有这个 SKU：${sku}`
+  }
+  missingPurchaseSkus.delete(sku)
+  return error instanceof Error ? error.message : '采购资料读取失败，请重试'
 }
 function activePurchaseSkus() {
   if (manualMode.value) return []
@@ -1118,7 +1143,7 @@ async function updateLiveQuotation() {
     }
     const freshPurchases = new Map<string, PurchaseProductRecord | undefined>(await Promise.all(activePurchaseSkus().map(async sku => {
       try { return [sku, await loadPurchaseProduct(sku)] as const }
-      catch (error) { if (error instanceof ApiError && error.status === 404) return [sku, undefined] as const; throw error }
+      catch (error) { if (error instanceof ApiError && error.status === 404 && error.code === 'NOT_FOUND') return [sku, undefined] as const; throw error }
     })))
     await reloadLiveConfiguration()
     purchaseRecords.value = []
@@ -1295,12 +1320,20 @@ async function recordForDraftSku(sku: string, freshPurchases?: Map<string, Purch
   if (freshPurchases?.has(normalized)) {
     const record = freshPurchases.get(normalized)
     if (record) rememberPurchase(record)
-    return record?.quoteReady ? record : undefined
+    else {
+      purchaseRecords.value = purchaseRecords.value.filter(item => item.sku !== normalized)
+      missingPurchaseSkus.add(normalized)
+    }
+    return record
   }
   let record: PurchaseProductRecord
   try { record = await loadPurchaseProduct(normalized); rememberPurchase(record) }
-  catch (error) { if (error instanceof ApiError && error.status === 404) return undefined; throw error }
-  return record?.quoteReady ? record : undefined
+  catch (error) {
+    purchaseLookupError(normalized, error)
+    if (missingPurchaseSkus.has(normalized)) return undefined
+    throw error
+  }
+  return record
 }
 async function applyDraftPayload(payload: QuotationDraftPayload, freshPurchases?: Map<string, PurchaseProductRecord | undefined>, options: { restoreQuotation?: boolean; preserveInputs?: boolean } = {}) {
   singleFreightSource.value = undefined
@@ -1375,7 +1408,7 @@ async function applyDraftPayload(payload: QuotationDraftPayload, freshPurchases?
   let restoredFromPurchase = false
   if (isSingleQuotation(quoteMode.value) && singleSku) {
     const record = await recordForDraftSku(singleSku, freshPurchases)
-    if (record) {
+    if (record?.quoteReady) {
       applyPurchaseRecord(p, record, payload.product?.purchaseInvoiceTaxApplied === true)
       restoredFromPurchase = true
       skuSearch.value = record.sku
@@ -1398,7 +1431,7 @@ async function applyDraftPayload(payload: QuotationDraftPayload, freshPurchases?
     const restoredItems: BundleQuoteItem[] = []
     for (const savedItem of payload.bundleItems || []) {
       const record = await recordForDraftSku(savedItem.sku, freshPurchases)
-      const item = bundleItemFromRecord(record, savedItem.purchaseInvoiceTaxApplied === true, normalizePurchaseTier(savedItem.purchaseTier, monthlySalesEstimate.value))
+      const item = bundleItemFromRecord(record?.quoteReady ? record : undefined, savedItem.purchaseInvoiceTaxApplied === true, normalizePurchaseTier(savedItem.purchaseTier, monthlySalesEstimate.value))
       item.sku = record?.sku || String(savedItem.sku || '').trim().toUpperCase()
       item.quantityPerSet = normalizedBundleSets(savedItem.quantityPerSet)
       item.customWeightKg = savedItem.customWeightKg == null ? null : Math.max(0, Number(savedItem.customWeightKg) || 0)
@@ -1967,7 +2000,7 @@ function quoteMatrixContextKey(p: Product) {
   const priceInputs = {
     manualPricing: manualPricing.value, manualQueried: manualQueried.value,
     customerOperation: customerOperation.value,
-    missingTaxPoints: missingTaxPointSkus.value,
+    purchaseIssues: purchaseIssues.value,
     tax: financeTaxSettings.value, surcharge: financeSurchargeSettings.value, policies: financePolicies.value,
     quantity: p.quantity, customQuantity: customQuoteQuantity.value,
     purchase: p.purchase, freight: p.purchaseFreightPerUnit, invoiceTax: p.purchaseInvoiceTaxApplied,
@@ -2178,7 +2211,7 @@ const saveValidationIssues = computed(() => {
   const p = products.value[0]
   const issues: Array<{ key: string; label: string; message: string }> = []
   if (shippingNoteError.value) issues.push({ key: 'shippingNote', label: '备注信息', message: shippingNoteError.value })
-  if (purchaseTaxBlockReason.value) issues.push({ key: 'sku', label: '采购票点', message: purchaseTaxBlockReason.value })
+  if (purchaseTaxBlockReason.value) issues.push({ key: 'sku', label: '采购数据', message: purchaseTaxBlockReason.value })
   if (isSingleQuotation(quoteMode.value) && (purchaseQueryError.value || (p?.sku && skuSearch.value.trim().toUpperCase().replace(/\s+/g, '') !== p.sku))) issues.push({ key: 'sku', label: '商品 SKU', message: purchaseQueryError.value || 'SKU 已改变，请重新查询商品后保存' })
   if (syncPending.value || syncError.value || syncRefreshing.value || productQueryBusy.value) issues.push({ key: 'liveData', label: '资料同步', message: syncPending.value ? `${syncPending.value}；请核对并更新报价` : syncError.value || '最新资料正在读取，请稍候' })
   if (draftInitializationFailed.value) issues.push({ key: 'workspaceInitialization', label: '报价工作区', message: draftError.value || '报价工作区读取失败，请查看顶部错误提示' })
@@ -2807,7 +2840,7 @@ const draftStatusText = computed(() => draftStatus.value === 'loading' ? '正在
           />
         </section>
 
-        <section v-if="!draftNeedsQuery && purchaseTaxBlockReason" class="logistics-load-panel error" role="alert"><span><b>{{ purchaseTaxBlockReason }}</b><small>请在采购数据确认票点和票类型后重新查询商品；已明确票类型的0%票点可以报价。</small></span></section>
+        <section v-if="!draftNeedsQuery && purchaseTaxBlockReason" class="logistics-load-panel error" role="alert"><span><b v-for="issue in purchaseIssues" :key="issue">{{ issue }}</b></span></section>
         <section v-if="!draftNeedsQuery && (!manualMode || manualQueried)" class="matrix-workbench">
         <section class="matrix-mode-switcher">
           <header><div><h2><i class="section-number">03</i>{{ batchCapture ? '选择公共报价渠道' : '选择报价方式与渠道' }}</h2></div><span>快速报价支持全部国家与授权渠道，模板按当前业务员账号管理</span></header>

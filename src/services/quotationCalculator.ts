@@ -1,7 +1,8 @@
 import { isSingleQuotation } from '@/data/quotationModes'
 import { decimal, sumDecimal, productDecimal } from './quotationDecimal'
 import type { ShipmentDimensions } from '@/data/logistics'
-import { findPurchaseProduct, purchaseTierIndex, selectedPurchaseTier, type PurchaseProductRecord } from '@/data/purchaseStore'
+import { findPurchaseProduct, purchaseQuoteBlockingMessage, purchaseTierIndex, selectedPurchaseTier, type PurchaseProductRecord } from '@/data/purchaseStore'
+import { purchaseInvoicePending, PURCHASE_INVOICE_PENDING_MESSAGE } from './purchaseInvoiceConfirmation'
 
 export type MonthlySalesEstimate = '10' | '100' | '100+' | 'tier4' | 'tier5'
 
@@ -70,12 +71,25 @@ export function purchaseInvoiceRatePercent(invoiceType: string) {
   return Number.isFinite(rate) && rate >= 0 && rate <= 100 ? rate : 0
 }
 
-/** Missing is different from an explicit zero, including legacy and tax-included purchases. */
-export function missingPurchaseTaxPointSkus(skus: string[], records: PurchaseProductRecord[]) {
-  return [...new Set(skus.filter(sku => sku.trim()))].filter(sku => {
-    const record = findPurchaseProduct(records, sku)
-    return !record || record.taxPoint == null || !Number.isFinite(record.taxPoint)
-  })
+export function purchaseQuotationIssues(skus: string[], records: PurchaseProductRecord[], confirmedMissing: ReadonlySet<string>) {
+  const groups = new Map<string, string[]>()
+  const issues: string[] = []
+  for (const sku of new Set(skus.map(value => value.replace(/\s+/g, '').toUpperCase()).filter(Boolean))) {
+    const record = records.find(item => item.sku === sku)
+    let reason: string
+    if (!record) reason = confirmedMissing.has(sku) ? '采购数据里没有这个 SKU' : '请先查询采购数据'
+    else if (purchaseInvoicePending(record)) reason = PURCHASE_INVOICE_PENDING_MESSAGE
+    else if (!Number.isFinite(record.taxPoint)) reason = '采购票点为空'
+    else if (!record.quoteReady || record.skuOrigin === 'system') {
+      issues.push(purchaseQuoteBlockingMessage(record))
+      continue
+    } else continue
+    const group = groups.get(reason)
+    if (group) group.push(sku)
+    else groups.set(reason, [sku])
+  }
+  for (const [reason, group] of groups) issues.push(`${reason}：${group.join('、')}`)
+  return issues
 }
 
 export function purchasePriceBreakdown(record: PurchaseProductRecord, estimate: string, invoiceTaxApplied = true): PurchasePriceBreakdown {

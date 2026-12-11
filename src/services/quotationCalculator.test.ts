@@ -7,7 +7,7 @@ import {
   bundlePackagingWeight,
   bundlePurchaseCost,
   hasQuotationProduct,
-  missingPurchaseTaxPointSkus,
+  purchaseQuotationIssues,
   monthlySalesTierLabel,
   packagingWeightKg,
   purchaseInvoiceRatePercent,
@@ -251,7 +251,7 @@ describe('legacy purchase tax reconciliation', () => {
       expect(purchasePriceBreakdown(record, '10')).toMatchObject({ effectiveUnitPriceCny: price, invoiceRatePercent: 1, invoiceMultiplier: 1, priceSource: 'legacy-final-price' })
     }
     expect(purchasePriceBreakdown({ ...az, sourceQuotedPriceCny: null }, '10')).toMatchObject({ effectiveUnitPriceCny: 6.8, invoiceRatePercent: 1, priceSource: 'legacy-final-price' })
-    expect(missingPurchaseTaxPointSkus([az.sku], [{ ...az, taxPoint: null }])).toEqual([az.sku])
+    expect(purchaseQuotationIssues([az.sku], [{ ...az, taxPoint: null }], new Set())).toEqual([`采购票点为空：${az.sku}`])
   })
 
   it('reconciles the reported combination without taxing domestic freight or changing purchase records', () => {
@@ -371,9 +371,11 @@ it('requires an explicit purchase tax point for every referenced SKU, including 
     normalizePurchaseRecord({ ...taxed, sku: 'ZERO', taxPoint: 0 }),
     normalizePurchaseRecord({ ...taxed, sku: 'TAX', taxPoint: .03 }),
   ]
-  expect(missingPurchaseTaxPointSkus(['EMPTY', 'OLD', 'ZERO', 'TAX', 'ABSENT', 'EMPTY'], records)).toEqual(['EMPTY', 'OLD', 'ABSENT'])
+  expect(purchaseQuotationIssues(['EMPTY', 'OLD', 'ZERO', 'TAX', 'ABSENT', ' empty ', 'NEW'], records, new Set(['ABSENT']))).toEqual([
+    '采购票点为空：EMPTY、OLD', '采购数据里没有这个 SKU：ABSENT', '请先查询采购数据：NEW',
+  ])
   records[0]!.taxPoint = 0
-  expect(missingPurchaseTaxPointSkus(['EMPTY', 'ZERO', 'TAX'], records)).toEqual([])
+  expect(purchaseQuotationIssues(['EMPTY', 'ZERO', 'TAX'], records, new Set())).toEqual([])
 })
 
 it.each([true, false])('uses the 1.01 multiplier for an explicit zero even when the old draft tax flag is %s', invoiceFlag => {

@@ -66,8 +66,15 @@ public class QuotationReadinessService {
         var skuText = quotation.path("primarySku").asText("").trim();
         if (skuText.isEmpty()) {
             reasons.add("报价必须选择正式采购商品");
-        } else products.notQuoteReadyLocked(List.of(skuText.split("[,，、+\\s]+")))
-                .forEach(sku -> reasons.add("商品 " + sku + " 尚未确认转正式"));
+        } else {
+            var primary = List.of(skuText.toUpperCase(java.util.Locale.ROOT).split("[,，、+\\s]+"));
+            var referenced = new ArrayList<>(primary);
+            quotation.path("bundleItems").forEach(item -> referenced.add(item.path("sku").asText("")));
+            for (var sku : products.notQuoteReadyLocked(referenced)) {
+                if (!products.exists(sku)) reasons.add("采购数据里没有这个 SKU：" + sku);
+                else if (primary.contains(sku)) reasons.add("商品 " + sku + " 尚未确认转正式");
+            }
+        }
         if (!reasons.isEmpty()) throw AppException.unprocessable("报价业务尚未就绪：" + String.join("；", reasons.stream().distinct().toList()));
         products.assertQuotationVersions(quotation);
         products.assertQuotationTaxPoints(quotation);

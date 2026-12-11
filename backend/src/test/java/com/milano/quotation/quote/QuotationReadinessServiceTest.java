@@ -28,6 +28,7 @@ class QuotationReadinessServiceTest {
         finance = mock(FinanceSettingRepository.class);
         service = new QuotationReadinessService(products, logistics, finance);
         when(products.notQuoteReadyLocked(anyCollection())).thenReturn(List.of("TESTP260001"));
+        when(products.exists("TESTP260001")).thenReturn(true);
     }
 
     @Test
@@ -39,6 +40,16 @@ class QuotationReadinessServiceTest {
                 () -> service.assertCanCreate(JsonNodeFactory.instance.objectNode().put("primarySku", "TESTP260001")));
         assertEquals(422, exception.status().value());
         assertTrue(exception.getMessage().contains("尚未确认转正式"));
+    }
+
+    @Test
+    void distinguishesAMissingBundleSkuBeforeCheckingTaxPoints() {
+        when(products.notQuoteReadyLocked(anyCollection())).thenReturn(List.of("ZS2600652"));
+        var quote = JsonNodeFactory.instance.objectNode().put("primarySku", "EXISTING");
+        quote.putArray("bundleItems").addObject().put("sku", "ZS2600652");
+        var error = assertThrows(AppException.class, () -> service.assertCanCreate(quote));
+        assertTrue(error.getMessage().contains("采购数据里没有这个 SKU：ZS2600652"));
+        verify(products, never()).assertQuotationTaxPoints(any());
     }
 
     @Test
