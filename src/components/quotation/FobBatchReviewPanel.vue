@@ -4,6 +4,7 @@ import PriceExceptionSelect from './PriceExceptionSelect.vue'
 import { priceExceptionLabel, type PriceExceptionType } from '@/data/priceExceptions'
 import type { QuotationRecord, QuotationReviewState, ReviewAction } from '@/data/quotationRecords'
 import { fobItemReviews, fobItemReviewLabel, reviewFobItems, type FobReviewResult } from '@/services/fobCorrections'
+import { hasFobZeroPointAdjustment } from '@/services/fobQuotation'
 import type { FobQuotationSnapshot } from '@/services/fobQuotationRecords'
 import { canViewDomesticFreight, canViewPurchaseCost } from '@/data/quotationVisibility'
 
@@ -48,7 +49,7 @@ function lines(item: FobQuotationSnapshot, index: number) {
   const rows = ranges(item)
   return (rows.length ? (expanded.value.includes(index) ? rows : rows.slice(0, 1)) : [null]).map(range => ({ range, tier: range ? item.tiers?.find(t => range.minQty >= t.minQty && (t.maxQty == null || range.minQty <= t.maxQty)) : undefined }))
 }
-function money(value: number | string | undefined) { return value == null || !Number.isFinite(Number(value)) ? '—' : Number(value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 }) }
+function money(value: number | string | undefined, adjusted = false) { return value == null || !Number.isFinite(Number(value)) ? '—' : Number(value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: adjusted ? 12 : 4 }) }
 function openReturn() {
   if (disabled.value || !checked.value.length) return
   error.value = ''; returnIndexes.value = [...checked.value]; commonReason.value = ''; returnDialog.value?.showModal()
@@ -82,12 +83,12 @@ async function review(action: 'approve' | 'return') {
     <p v-if="stale" class="review-alert" role="alert">报价或审核已变化，请重新加载后操作。<button @click="emit('reload')">重新加载</button></p>
     <p v-if="error" class="review-alert" role="alert">{{ error }}</p><p v-if="notice" class="review-notice" role="status">{{ notice }}</p>
     <div ref="scroll" class="review-table-scroll" role="region" aria-label="商品审核表，可局部滚动" tabindex="0">
-      <table :class="{ 'no-selection': !canReview }"><thead><tr><th v-if="canReview" class="select-col"><input type="checkbox" :checked="allPage" :indeterminate="pageSelected > 0 && !allPage" :disabled="disabled || !visible.length" aria-label="全选本页审核商品" @change="selectPage"></th><th class="sku-col">SKU</th><th>数量区间</th><template v-if="canViewPurchaseCost"><th>含票价 ¥</th></template><th v-if="canViewDomesticFreight">国内运费 ¥</th><template v-if="canViewPurchaseCost"><th>成本 ¥</th><th>小单加价 ¥</th></template><th>报关价 $</th><th>不报关价 $</th><th class="status-col">审核状态</th></tr></thead>
+      <table :class="{ 'no-selection': !canReview }"><thead><tr><th v-if="canReview" class="select-col"><input type="checkbox" :checked="allPage" :indeterminate="pageSelected > 0 && !allPage" :disabled="disabled || !visible.length" aria-label="全选本页审核商品" @change="selectPage"></th><th class="sku-col">SKU</th><th>数量区间</th><template v-if="canViewPurchaseCost"><th>{{entries.some(entry => hasFobZeroPointAdjustment(entry.item.product)) ? '计价采购价' : '含票价'}} ¥</th></template><th v-if="canViewDomesticFreight">国内运费 ¥</th><template v-if="canViewPurchaseCost"><th>成本 ¥</th><th>小单加价 ¥</th></template><th>报关价 $</th><th>不报关价 $</th><th class="status-col">审核状态</th></tr></thead>
         <tbody v-for="{ item, index, state } in visible" :key="index" :class="{ selected: checked.includes(index) }"><tr v-for="({ range, tier }, lineIndex) in lines(item, index)" :key="lineIndex">
           <td v-if="canReview && lineIndex === 0" class="select-col" :rowspan="lines(item, index).length"><input v-model="checked" type="checkbox" :value="index" :disabled="disabled" :aria-label="`选择审核 ${item.product.sku} 第${index + 1}项`"></td>
           <td v-if="lineIndex === 0" class="sku-col" :rowspan="lines(item, index).length"><b>{{ item.product.sku }}</b><small>汇率 {{ item.rate }}</small><button v-if="ranges(item).length > 1" class="text-button" :aria-expanded="expanded.includes(index)" @click="toggle(index)">{{ expanded.includes(index) ? `${ranges(item).length}档 · 收起` : `首档 · 展开全部${ranges(item).length}档` }}</button></td>
           <td class="quantity-col">{{ range ? `${range.minQty}${range.maxQty === range.minQty ? '' : range.maxQty == null ? '+' : '–' + range.maxQty}${range.unit}` : '未保存价格明细' }}</td>
-          <template v-if="canViewPurchaseCost"><td class="money">{{ money(tier?.taxIncludedCny) }}</td></template><td v-if="canViewDomesticFreight" class="money">{{ money(tier?.freightCny) }}</td><template v-if="canViewPurchaseCost"><td class="money">{{ money(tier?.costCny) }}</td><td class="money" :title="range && range.extraCny == null ? '该历史报价未单独保存小单加价，最终报价沿用原快照' : undefined">{{ money(range?.extraCny) }}</td></template><td class="money price">{{ money(range?.declaredUsd) }}</td><td class="money price">{{ money(range?.undeclaredUsd) }}</td>
+          <template v-if="canViewPurchaseCost"><td class="money">{{ money(tier?.taxIncludedCny, hasFobZeroPointAdjustment(item.product)) }}</td></template><td v-if="canViewDomesticFreight" class="money">{{ money(tier?.freightCny) }}</td><template v-if="canViewPurchaseCost"><td class="money">{{ money(tier?.costCny, hasFobZeroPointAdjustment(item.product)) }}</td><td class="money" :title="range && range.extraCny == null ? '该历史报价未单独保存小单加价，最终报价沿用原快照' : undefined">{{ money(range?.extraCny) }}</td></template><td class="money price">{{ money(range?.declaredUsd) }}</td><td class="money price">{{ money(range?.undeclaredUsd) }}</td>
           <td v-if="lineIndex === 0" class="status-col" :rowspan="lines(item, index).length"><span class="status-badge" :class="state.status">{{ fobItemReviewLabel(state) }}</span><small v-if="state.reviewedBy">{{ state.reviewedBy }}</small><details v-if="state.priceException || state.reason || state.note"><summary>查看意见</summary><p><template v-if="state.status === 'rejected'">{{ priceExceptionLabel(state.priceException?.category) }} · </template>{{ state.reason || state.note }}</p></details></td>
         </tr></tbody>
       </table><p v-if="!visible.length" class="empty">没有符合条件的商品</p>

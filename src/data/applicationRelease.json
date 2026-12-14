@@ -1,14 +1,19 @@
 {
-  "version": "quotation-2026.12.11-02-sku-purchase-hints",
-  "publishedOn": "2026-12-11",
+  "version": "quotation-2026.12.14-01-fob-zero-point",
+  "publishedOn": "2026-12-14",
   "policy": "optional",
   "requiredEpoch": "notice-v1",
-  "title": "采购 SKU 查询提示",
+  "title": "三类 FOB 报价统一零票点计价",
   "features": [
     {
-      "title": "区分缺少 SKU 和采购票点",
-      "description": "查询报价时，分别列出采购数据中查不到的 SKU 和尚未填写采购票点的 SKU。",
-      "location": "业务报价 · 商品查询"
+      "title": "采购票点为 0% 时，报价按 1% 计算",
+      "description": "普通 FOB、退税 FOB/EXW 和 CFR/CIF 的各档采购价加 1%，国内运费不加点。票点留空沿用原规则。请重新查询已打开的零票点商品后再对外报价。采购资料和已保存的报价保持原值。",
+      "location": "业务报价 · FOB 单条和批量报价"
+    },
+    {
+      "title": "区分阶梯价和本次数量的最终价",
+      "description": "阶梯计算明细标注各自适用的数量区间，便于核对小额订单加价。",
+      "location": "FOB 报价明细"
     }
   ]
 }

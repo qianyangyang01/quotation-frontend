@@ -8,6 +8,21 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 class FobLegacyPurchaseTest {
+    @Test void zeroUsesOriginalFractionalPriceButRejectsConflictingLegacyIncludedPrices() {
+        for (var kind : FobPricing.CLASSES) {
+            var raw = source().put("invoiceType","专票").put("taxPoint",0)
+                .put("sourceQuotedPriceCny",new BigDecimal("0.377"))
+                .put("purchasePriceCny",new BigDecimal("0.38")).put("taxIncludedPriceCny",new BigDecimal("0.38"));
+            var before = raw.deepCopy();
+            var p = product(raw,kind);
+            assertEquals(.377,p.at("/parsed/priceTiers/0/unitPriceCny").asDouble());
+            assertEquals(.38077,p.at("/invoicePricing/baseIncludedCny").asDouble());
+            assertEquals(.38,p.at("/invoicePricing/sourceIncludedCny").asDouble());
+            assertEquals(before,raw);
+            raw.put("sourceQuotedPriceCny",4.5).put("purchasePriceCny",4.545).put("taxIncludedPriceCny",4.545);
+            assertTrue(assertThrows(AppException.class,()->product(raw,kind)).getMessage().contains("未税采购价和已含票价不一致"));
+        }
+    }
     static ObjectNode source() {
         return FobQuotation.object().put("sku", "TC2600082").put("dataSource", "legacy_2026")
             .put("catalogState", "ready").put("quoteReady", true).put("skuOrigin", "manual")

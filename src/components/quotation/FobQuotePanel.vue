@@ -6,7 +6,7 @@ import FobQuoteSheet from './FobQuoteSheet.vue'
 import FobCalculationDetails from './FobCalculationDetails.vue'
 import QuotationFeatureBoundary from './QuotationFeatureBoundary.vue'
 import type { FobBatchMode } from '@/services/fobBatchQuotation'
-import { needsFobInvoiceVerification, FOB_SMALL_ORDER_EXTRA_CNY, fobQuantityQuote, fobTierQuotes, loadFobQuoteProduct, type FobQuoteProduct, type FobSmallOrderPolicy, type FobSourceMode } from '@/services/fobQuotation'
+import { FOB_ZERO_POINT_LABEL, fobInvoiceHint, hasFobZeroPointAdjustment, needsFobInvoiceVerification, FOB_SMALL_ORDER_EXTRA_CNY, fobQuantityQuote, fobTierQuotes, loadFobQuoteProduct, type FobQuoteProduct, type FobSmallOrderPolicy, type FobSourceMode } from '@/services/fobQuotation'
 import { QUOTE_UPDATE_MESSAGE, useQuoteOutputGuard } from '@/services/quoteOutputGuard'
 
 const FobBatchQuoteDialog = defineAsyncComponent(() => import('./FobBatchQuoteDialog.vue'))
@@ -68,7 +68,7 @@ async function copyExceptionSku(){try{await navigator.clipboard.writeText(sku.va
 <template>
   <section class="fob-card" aria-label="FOB批发报价">
     <header><h2><i>02</i> FOB阶梯报价</h2></header>
-    <div class="classification-control"><label>报价分类<select v-model="classification" aria-label="报价分类"><option v-for="c in fobClassifications" :key="c.value" :value="c.value">{{c.label}}</option></select></label><span>{{classification==='ordinary-fob'?'普通 FOB 使用原含票价核对最低起订档，不使用新增专票三列':'退税报价优先使用新专票三列，全空时沿用原资料；缺项默认10点并持续提醒'}}</span></div>
+    <div class="classification-control"><label>报价分类<select v-model="classification" aria-label="报价分类"><option v-for="c in fobClassifications" :key="c.value" :value="c.value">{{c.label}}</option></select></label><span>{{ fobInvoiceHint(classification) }}</span></div>
     <form class="fob-query" aria-label="FOB查询" @submit.prevent="query">
       <label class="query-sku">SKU<input ref="skuInput" v-model="sku" aria-label="FOB查询SKU" placeholder="输入SKU，例如 PF2600053" autocomplete="off"></label>
       <label class="query-source">采购数据来源<select v-model="source" aria-label="FOB采购数据来源"><option value="auto">自动：统一资料优先，兼容原FOB资料</option><option value="fob">原FOB专用资料</option><option value="standard">系统新采购数据</option></select></label>
@@ -78,7 +78,7 @@ async function copyExceptionSku(){try{await navigator.clipboard.writeText(sku.va
     <p v-if="error" class="error" role="alert">{{ error }} <button @click="copyExceptionSku">复制 SKU</button></p><p v-if="error && copied" role="status">{{copied}}</p>
     <p v-if="outputBlocked" class="error" role="alert">{{ QUOTE_UPDATE_MESSAGE }}</p>
     <p v-if="product" class="product-summary"><strong class="fob-sku">{{ product.sku }}</strong> · {{ product.category || '未分类' }} · 克重：{{ product.weight }}<span class="source">{{ product.source === 'fob' ? 'FOB专用资料' : '新采购资料' }}</span></p>
-    <div class="fob-parameters"><span v-if="product">{{ needsFobInvoiceVerification(product)?'原采购票据':'采购票据' }} <b>{{ product.invoiceType || '未填写' }}</b></span><span>汇率 <b>{{ rate }} CNY/USD</b></span><span v-if="product?.invoicePricing?.effectiveTaxPoint!=null">本次计价票点 <b>{{Number((product.invoicePricing.effectiveTaxPoint*100).toFixed(6))}}%{{classification==='ordinary-fob'?'（普通含票资料）':needsFobInvoiceVerification(product)?'（默认，待采购核实）':'（数据源实际票点）'}}</b></span><span v-if="canViewFobCoefficient && product?.invoicePricing?.fobInvoiceRatio!=null && product.invoicePricing.effectiveTaxPoint==null">含票换算比例 <b>×{{Number(product.invoicePricing.fobInvoiceRatio.toFixed(8))}}</b></span><span v-if="canViewFobCoefficient && product?.pricing?.fobCoefficient">本次报价系数 <b>×{{ product.pricing.fobCoefficient }}</b></span></div>
+    <div class="fob-parameters"><span v-if="product">{{ needsFobInvoiceVerification(product)?'原采购票据':'采购票据' }} <b>{{ product.invoiceType || '未填写' }}</b></span><span>汇率 <b>{{ rate }} CNY/USD</b></span><span v-if="product && hasFobZeroPointAdjustment(product)"><b>{{ FOB_ZERO_POINT_LABEL }}</b></span><span v-else-if="product?.invoicePricing?.effectiveTaxPoint!=null">本次计价票点 <b>{{Number((product.invoicePricing.effectiveTaxPoint*100).toFixed(6))}}%{{classification==='ordinary-fob'?'（普通含票资料）':needsFobInvoiceVerification(product)?'（默认，待采购核实）':'（数据源实际票点）'}}</b></span><span v-if="canViewFobCoefficient && product?.invoicePricing?.fobInvoiceRatio!=null && product.invoicePricing.effectiveTaxPoint==null">含票换算比例 <b>×{{Number(product.invoicePricing.fobInvoiceRatio.toFixed(8))}}</b></span><span v-if="canViewFobCoefficient && product?.pricing?.fobCoefficient">本次报价系数 <b>×{{ product.pricing.fobCoefficient }}</b></span></div>
     <FobCalculationDetails v-if="product" :product="product" :rate="rate" :show-calculation="false" />
     <p v-if="calculation.error" class="error" role="alert">{{ calculation.error }} <button v-if="financeError" type="button" :disabled="financePending" @click="emit('retryFinance')">重新读取财务汇率</button></p>
     <template v-if="product && !calculation.error">
@@ -92,7 +92,7 @@ async function copyExceptionSku(){try{await navigator.clipboard.writeText(sku.va
         <thead>
           <tr>
             <th rowspan="2" scope="col">采购阶梯</th><th rowspan="2" scope="col">数量区间</th>
-            <template v-if="canViewPurchaseCost"><th rowspan="2" scope="col">采购价 ¥/单位</th><th rowspan="2" scope="col">{{classification==='ordinary-fob'?'计价采购价':'含专票采购价'}} ¥/单位</th></template><th v-if="canViewDomesticFreight" rowspan="2" scope="col">国内运费 ¥/单位</th><template v-if="canViewPurchaseCost"><th rowspan="2" scope="col">成本价 ¥/单位</th></template>
+            <template v-if="canViewPurchaseCost"><th rowspan="2" scope="col">采购价 ¥/单位</th><th rowspan="2" scope="col">{{classification==='ordinary-fob' || hasFobZeroPointAdjustment(product) ? '计价采购价' : '含专票采购价'}} ¥/单位</th></template><th v-if="canViewDomesticFreight" rowspan="2" scope="col">国内运费 ¥/单位</th><template v-if="canViewPurchaseCost"><th rowspan="2" scope="col">成本价 ¥/单位</th></template>
             <th colspan="1" scope="colgroup" class="base-heading">基础单价<small>未含小额订单加价 · 仅供核对</small></th>
             <th colspan="1" scope="colgroup" class="current-heading current-start">本次数量最终报价<small v-if="selected.result">{{ selected.result.quantity }}{{ selected.result.row.unit }} · 对外报价请用此处</small><small v-else>请核对数量或报价规则</small></th>
           </tr>
@@ -100,7 +100,7 @@ async function copyExceptionSku(){try{await navigator.clipboard.writeText(sku.va
         </thead>
         <tbody><tr v-for="(row,i) in calculation.rows" :key="i" :class="{ selected: selected.result?.row === row }">
           <td>阶梯{{ i + 1 }}<span v-if="selected.result?.row === row" class="active-tier">当前档</span></td><td>{{ quantityRange(row.minQty,row.maxQty,row.unit) }}</td>
-          <template v-if="canViewPurchaseCost"><td>{{ row.purchaseCny }}</td><td>{{ Number(row.taxIncludedCny.toFixed(4)) }}</td></template><td v-if="canViewDomesticFreight">{{ row.freightCny }}</td><template v-if="canViewPurchaseCost"><td>{{ Number(row.costCny.toFixed(4)) }}</td></template><td class="quote-price">{{ row.declaredUsd }}</td>
+          <template v-if="canViewPurchaseCost"><td>{{ row.purchaseCny }}</td><td>{{ hasFobZeroPointAdjustment(product) ? row.taxIncludedCny : Number(row.taxIncludedCny.toFixed(4)) }}</td></template><td v-if="canViewDomesticFreight">{{ row.freightCny }}</td><template v-if="canViewPurchaseCost"><td>{{ hasFobZeroPointAdjustment(product) ? row.costCny : Number(row.costCny.toFixed(4)) }}</td></template><td class="quote-price">{{ row.declaredUsd }}</td>
           <template v-if="i===0">
             <td :rowspan="calculation.rows.length" class="current-price current-start"><div v-if="selected.result" class="final-quote" aria-live="polite"><strong>${{ selected.result.declaredUsd }}</strong><small>/{{ selected.result.row.unit }}</small></div><span v-else class="price-pending">暂无有效报价</span></td>
           </template>
@@ -112,7 +112,8 @@ async function copyExceptionSku(){try{await navigator.clipboard.writeText(sku.va
       <p v-if="canViewPurchaseCost && calculation.rows.length === 1" class="help">按本档成本达到200元且满足起订量及下单倍数的最低数量：{{ calculation.rows[0]?.thresholdQty ?? '本档成本或数量范围无法达到金额门槛' }}<template v-if="calculation.rows[0]?.thresholdQty != null">{{ calculation.rows[0]?.unit }}</template>。</p>
       <p v-if="copied" role="status" class="help">{{ copied }}</p>
     </template>
-    <details v-if="canViewFobCoefficient && product" ref="rulesElement" :open="rulesOpen" class="fob-rules"><summary>FOB计算规则</summary><p><template v-if="classification==='ordinary-fob'">普通 FOB 的含票价对应最低起订档，与原基准价及票点核对后直接采用；其他档按原票点计算。不使用新专票三列。未填含票价时沿用原10点规则。</template><template v-else>优先使用新专票三列，全部留空时沿用原票据资料。专票类型和票点完整时，含票采购价＝各档原价×（1＋实际票点）；新采购与原FOB缺资料时默认10点，并持续提醒采购更新对应来源SKU。</template>已含票阶梯直接使用，不重复加票点。成本价＝计价采购价格＋批量均摊运费；最终报价＝适用成本×所选分类系数÷汇率。中间计算不提前取整，美元单价四舍五入保留两位。</p><p>{{ policyText }}</p></details>
+    <details v-if="canViewFobCoefficient && product" ref="rulesElement" :open="rulesOpen" class="fob-rules"><summary>FOB计算规则</summary><p>票点明确为 0% 时，各档采购价乘以 1.01，采购资料保持原值。国内运费不加点。</p>
+      <p><template v-if="classification==='ordinary-fob'">普通 FOB 的含票价对应最低起订档，按原票点核对，不使用新专票三列。除 0% 外，未填含票价的未税阶梯沿用 10% 规则。</template><template v-else>优先使用新专票三列，全部留空时沿用原票据资料。专票类型完整且票点大于 0 时，含票采购价＝各档原价×（1＋实际票点）。缺票据资料时持续提醒采购核实，除明确的 0% 外，未税阶梯默认按 10% 计算。</template>已含票阶梯不重复加税。计价采购价加上均摊运费得到成本价。适用成本乘以分类系数，再除以汇率。中间计算不提前取整，最终美元单价四舍五入保留两位。</p><p>{{ policyText }}</p></details>
   </section>
   <FobQuoteSheet current-quote v-if="product && !calculation.error" :key="product.sku" :product="product" :rate="rate" :quantity="quantity" :policy="policy" :discount="discount" :salesperson="salesperson" :initial-customer="initial?.customer" />
   <QuotationFeatureBoundary v-if="batchOpen" label="FOB批量报价" @close="batchOpen=false">

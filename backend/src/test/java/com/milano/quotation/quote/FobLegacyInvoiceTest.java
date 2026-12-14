@@ -48,6 +48,8 @@ class FobLegacyInvoiceTest {
         assertFalse(p.toString().contains("fobCoefficient"));assertFalse(p.toString().contains("fobInvoiceRatio"));assertEquals(0.1,p.at("/invoicePricing/effectiveTaxPoint").asDouble());assertTrue(p.at("/invoicePricing/verificationRequired").asBoolean());
     }
     @Test void zeroTicketPointIsExplicitAndNotMistakenForMissing(){
-        var r=raw().put("invoiceType","专票").put("taxPoint",0).put("taxIncludedPriceCny",22);var p=product("rebate-fob");FobPricing.applyPurchase(p,r);assertFalse(p.at("/invoicePricing/verificationRequired").asBoolean());assertEquals(new BigDecimal("45"),FobPricing.purchaseCost(p,new BigDecimal("45")));
+        var r=raw().put("invoiceType","专票").put("taxPoint",0).put("taxIncludedPriceCny",22);var p=product("rebate-fob");FobPricing.applyPurchase(p,r);
+        assertFalse(p.at("/invoicePricing/verificationRequired").asBoolean());
+        assertEquals(new BigDecimal("45.45"),FobPricing.purchaseCost(p,new BigDecimal("45")));
     }
 }

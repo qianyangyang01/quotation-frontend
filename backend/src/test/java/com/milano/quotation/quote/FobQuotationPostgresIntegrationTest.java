@@ -28,6 +28,98 @@ import static org.springframework.test.web.servlet.setup.MockMvcBuilders.webAppC
 @DirtiesContext(classMode=DirtiesContext.ClassMode.AFTER_CLASS)
 class FobQuotationPostgresIntegrationTest {
     @Autowired com.milano.quotation.purchase.PurchaseProductService standardPurchases;
+    @Test void zeroPointWithMissingInvoiceTypeKeepsVerificationAndDoesNotMisleadAnOldPage() throws Exception {
+        var sku = "FOB-PENDING-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
+        standardPurchases.upsert(mapper.createObjectNode().put("sku",sku).put("dataSource","standard").put("skuOrigin","manual")
+            .put("weightG",60).put("minOrderQty",1).put("purchasePriceCny",10).put("freeShipping","是")
+            .put("invoiceType","待确认").put("taxPoint",0).put("taxIncludedPriceCny",10));
+        for (var kind : List.of("rebate-fob","rebate-cfr-cif")) {
+            mvc.perform(get("/api/v1/fob-pricing/{sku}",sku).session(sessions.get("employee"))
+                .param("source","standard").param("classification",kind)).andExpect(status().isConflict());
+            mvc.perform(get("/api/v1/fob-pricing/{sku}",sku).session(sessions.get("employee"))
+                .param("source","standard").param("classification",kind).param("zeroPointAware","true"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.invoicePricing.verificationRequired").value(true))
+                .andExpect(jsonPath("$.data.invoicePricing.effectiveTaxPoint").value(.01))
+                .andExpect(jsonPath("$.data.pricing.rows[0].taxIncludedCny").value(10.1));
+        }
+    }
+    @Test void explicitZeroAddsOnePercentOnceAcrossClassifiedLookupsSavesAndBatchSplits() throws Exception {
+        var sku = "FOB-ZERO-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
+        standardPurchases.upsert(mapper.createObjectNode().put("sku", sku).put("dataSource", "standard").put("skuOrigin", "manual")
+            .put("weightG", 60).put("minOrderQty", 1).put("purchasePriceCny", 15.5).put("freight100Cny", 31.5)
+            .put("invoiceType", "普票").put("taxPoint", 0).put("taxIncludedPriceCny", 15.5)
+            .put("specialInvoiceType", "专票13").put("specialTaxPoint", 0).put("specialTaxIncludedPriceCny", 15.5));
+        var beforePurchase = standardPurchases.get(sku).deepCopy();
+        var history = new LinkedHashMap<String, JsonNode>();
+        // Test finance settings use 6.7 CNY/USD and coefficients 1.20, 1.08 and 1.11.
+        var prices = Map.of("ordinary-fob", "2.86", "rebate-fob", "2.57", "rebate-cfr-cif", "2.65");
+        for (var kind : List.of("ordinary-fob", "rebate-fob", "rebate-cfr-cif")) {
+            var selected = mapper.readTree(mvc.perform(get("/api/v1/fob-pricing/{sku}", sku).session(sessions.get("employee"))
+                .param("source", "auto").param("classification", kind)).andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsByteArray()).path("data");
+            var policy = selected.path("invoicePricing");
+            assertEquals(5, selected.at("/pricing/policyVersion").asInt());
+            assertEquals("zero-tax-point", policy.path("mode").asText());
+            assertEquals(0d, policy.path("sourceTaxPoint").asDouble(-1));
+            assertEquals(.01, policy.path("effectiveTaxPoint").asDouble());
+            assertEquals(kind.equals("ordinary-fob") ? "original-invoice-columns" : "special-invoice-columns",
+                policy.path("invoiceFieldSource").asText());
+            assertEquals(15.655, selected.at("/pricing/rows/0/taxIncludedCny").asDouble());
+            assertEquals(15.97, selected.at("/pricing/rows/0/costCny").asDouble());
+            assertEquals(prices.get(kind), selected.at("/pricing/rows/0/declaredUsd").asText());
+
+            var request = input.deepCopy();
+            var snapshot = (ObjectNode) request.path("fob");
+            snapshot.put("quantity", 50).put("displayMode", "quantity").set("product", selected);
+            var sheet = (ObjectNode) snapshot.path("sheet");
+            sheet.putArray("rows").addObject().put("key", sku + "-0").putArray("prices").add(new java.math.BigDecimal(prices.get(kind)));
+            // Keep the sheet price current to prove that the stale rule alone blocks the save.
+            var stale = request.deepCopy();
+            ((ObjectNode) stale.at("/fob/product/invoicePricing"))
+                .put("mode", kind.equals("ordinary-fob") ? "ordinary-invoice-tax-point" : "actual-tax-point").put("effectiveTaxPoint", 0);
+            mvc.perform(post("/api/v1/quotations").session(sessions.get("employee")).with(csrf())
+                .header("Idempotency-Key", UUID.randomUUID().toString()).contentType("application/json").content(stale.toString()))
+                .andExpect(status().isConflict());
+
+            var id = save("employee", UUID.randomUUID().toString(), request).path("id").asText();
+            var loaded = read("employee", id);
+            history.put(id, loaded);
+            assertEquals(policy, loaded.at("/fob/product/invoicePricing"));
+            assertEquals(15.5, loaded.at("/fob/sourceSnapshot/taxIncludedPriceCny").asDouble());
+            assertEquals(15.5, loaded.at("/fob/sourceSnapshot/specialTaxIncludedPriceCny").asDouble());
+            assertEquals(15.655, loaded.at("/fob/tiers/0/taxIncludedCny").asDouble());
+            assertEquals(15.97, loaded.path("totalCostCny").asDouble());
+            assertEquals(prices.get(kind), loaded.at("/fob/current/declaredUsd").asText());
+            assertSheetPrices(sheet.path("rows"), loaded.at("/fob/sheet/rows"));
+            if (kind.equals("ordinary-fob")) assertZeroPointBatchSplit(snapshot, sku);
+        }
+        assertEquals(beforePurchase, standardPurchases.get(sku));
+        assertEquals(4L, jdbc.sql("select count(*) from quotation_record where payload->>'primarySku' = :sku")
+            .param("sku", sku).query(Long.class).single());
+        for (var prior : history.entrySet()) assertEquals(prior.getValue(), read("employee", prior.getKey()));
+    }
+
+    private void assertZeroPointBatchSplit(ObjectNode snapshot, String sku) throws Exception {
+        var small = snapshot.deepCopy().put("quantity", 1);
+        ((ObjectNode) small.at("/sheet/rows/0")).putArray("prices").add(3.04);
+        var batch = snapshot.deepCopy().put("schemaVersion", 2);
+        batch.putArray("items").add(snapshot).add(small);
+        var rows = ((ObjectNode) batch.path("sheet")).putArray("rows");
+        rows.addObject().put("key", "0:" + sku + "-0").putArray("prices").add(2.86);
+        rows.addObject().put("key", "1:" + sku + "-0").putArray("prices").add(3.04);
+        var body = mapper.createObjectNode().put("kind", "fob").put("customerName", "FOB零点批量测试");
+        body.set("fob", batch);
+        var records = mapper.readTree(mvc.perform(post("/api/v1/quotations/batch").session(sessions.get("employee")).with(csrf())
+            .header("Idempotency-Key", UUID.randomUUID().toString()).contentType("application/json").content(body.toString()))
+            .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray()).at("/data/records");
+        assertEquals(1, records.size());
+        var saved = read("employee", records.get(0).path("id").asText()).path("fob");
+        assertEquals(15.655, saved.at("/tiers/0/taxIncludedCny").asDouble());
+        assertEquals(0, saved.at("/ranges/0/extraCny").asInt(-1));
+        assertEquals(1, saved.at("/ranges/1/extraCny").asInt());
+        assertSheetPrices(rows, saved.at("/sheet/rows"));
+    }
+
     @Test void legacyIncludedPurchaseSavesAndReadsBackWithoutRepricingHistoryOrChangingSource() throws Exception {
         var sku = "LEGACY-FOB-" + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
         var source = FobLegacyPurchaseTest.source().put("sku", sku);

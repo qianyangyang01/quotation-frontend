@@ -13,7 +13,7 @@ export interface FobQuoteProduct {
   sku: string; category: string; weight: string; source: 'fob' | 'standard'; updatedAt?: string
   parsed: FobParsed; notices: string[]
   classification?: FobClassification; invoiceType?: string; purchasePriceBasis?: string
-  invoicePricing?: {mode:'ratio'|'included'|'quoted'|'legacy-ten-point'|'actual-tax-point'|'default-tax-point'|'ordinary-fixed-ticket'|'ordinary-invoice-tax-point';basePurchaseCny:number;baseIncludedCny?:number;fobInvoiceRatio?:number;confirmed?:boolean;confirmationFingerprint?:string;policyVersion:number;assumedTaxPoint?:number;basisLabel?:string;ruleSource?:string;procurementUnchanged?:boolean;effectiveTaxPoint?:number;sourceTaxPoint?:number;sourceIncludedCny?:number;verificationRequired?:boolean;missingFields?:string[];invoiceFieldSource?:string}
+  invoicePricing?: {mode:'zero-tax-point'|'ratio'|'included'|'quoted'|'legacy-ten-point'|'actual-tax-point'|'default-tax-point'|'ordinary-fixed-ticket'|'ordinary-invoice-tax-point';basePurchaseCny:number;baseIncludedCny?:number;fobInvoiceRatio?:number;confirmed?:boolean;confirmationFingerprint?:string;policyVersion:number;assumedTaxPoint?:number;basisLabel?:string;ruleSource?:string;procurementUnchanged?:boolean;effectiveTaxPoint?:number;sourceTaxPoint?:number;sourceIncludedCny?:number;verificationRequired?:boolean;missingFields?:string[];invoiceFieldSource?:string}
   pricing?: { policyVersion?: number; version: number; rate: number; fobCoefficient?: number; rows: (FobQuoteRow & { smallOrderUsd: string })[] }
 }
 export function fromFobRecord(record: FobRecord): FobQuoteProduct {
@@ -38,7 +38,7 @@ export async function loadFobQuoteProduct(sku: string, source: FobSourceMode, si
   const normalized = sku.trim().toUpperCase().replace(/\s+/g, '')
   if (!/^[A-Z0-9][A-Z0-9._/-]{0,95}$/.test(normalized)) throw new Error('请填写有效SKU')
   let record: PurchaseProductRecord | undefined
-  if (classification) return request<FobQuoteProduct>(`/fob-pricing/${encodeURIComponent(normalized)}?source=${source}&classification=${classification}`, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20000)]) : AbortSignal.timeout(20000), cache: 'no-store' })
+  if (classification) return request<FobQuoteProduct>(`/fob-pricing/${encodeURIComponent(normalized)}?source=${source}&classification=${classification}&zeroPointAware=true`, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20000)]) : AbortSignal.timeout(20000), cache: 'no-store' })
   if (source !== 'fob') {
     try { record = await loadPurchaseProduct(normalized, signal) }
     catch (e) { if (source === 'standard' || !(e instanceof ApiError) || e.status !== 404 || e.code !== 'NOT_FOUND') throw e }
@@ -55,6 +55,17 @@ export interface FobQuoteRow {
   minQty: number; maxQty: number | null; unit: string; purchaseCny: number; taxIncludedCny: number; freightCny: number; costCny: number
   declaredUsd: string; undeclaredUsd: string; thresholdQty: number | null
 }
+// Saved 0% quotes retain their original policy. Only the server can apply the adjustment.
+export function hasFobZeroPointAdjustment(product: FobQuoteProduct) {
+  return product.invoicePricing?.mode === 'zero-tax-point'
+}
+export const FOB_ZERO_POINT_LABEL = '采购票点 0%，报价按 1% 计算'
+export function fobInvoiceHint(classification: FobClassification) {
+  const source = classification === 'ordinary-fob'
+    ? '普通 FOB 按原含票价核对最低起订档。'
+    : '退税报价优先使用专票三列，全部留空时沿用原票据资料。'
+  return source + '票点填 0 时，采购价加 1% 计入报价。'
+}
 export function needsFobInvoiceVerification(product:FobQuoteProduct) {
   return product.classification!=='ordinary-fob' && (product.invoicePricing?.verificationRequired===true || product.invoicePricing?.mode==='legacy-ten-point')
 }
@@ -66,6 +77,14 @@ export function fobTierQuotes(product: FobQuoteProduct, rate: number): FobQuoteR
     if((product.pricing.policyVersion===4 || product.pricing.policyVersion===5)){
       const p=product.invoicePricing, special=isFobSpecialInvoice(product.invoiceType||'')
       const missingType=['','未确认','待确认','暂无数据','未填写'].includes((product.invoiceType||'').trim())
+      if (p?.mode === 'zero-tax-point') {
+        const validInvoice = product.classification === 'ordinary-fob'
+          ? p.verificationRequired === false
+          : (special && p.verificationRequired === false) || (missingType && p.verificationRequired === true)
+        if (!validInvoice || p.sourceTaxPoint !== 0 || p.effectiveTaxPoint !== 0.01 || p.ruleSource !== 'procurement-tax-point')
+          throw new Error('采购票据或票点口径已变化，请重新查询')
+        return product.pricing.rows
+      }
       const validPoint=p?.effectiveTaxPoint!=null&&Number.isFinite(p.effectiveTaxPoint)&&p.effectiveTaxPoint>=0&&p.effectiveTaxPoint<=1
       const defaultRule=p?.verificationRequired===true&&p.ruleSource==='missing-invoice-default'&&p.effectiveTaxPoint===0.1&&(missingType||special)
       const actualRule=p?.verificationRequired===false&&p.ruleSource==='procurement-tax-point'&&special&&validPoint

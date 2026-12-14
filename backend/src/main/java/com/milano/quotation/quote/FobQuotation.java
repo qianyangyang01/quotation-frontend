@@ -91,6 +91,10 @@ public class FobQuotation {
             if(!product.at("/pricing/version").isIntegralNumber()||product.at("/pricing/version").asLong()!=config.path("version").asLong())throw AppException.conflict("FOB系数已变化，请重新查询后报价");
             canonical.put("classification",kind).put("invoiceType",current.path("invoiceType").asText()).put("purchasePriceBasis",current.path("purchasePriceBasis").asText());
             FobPricing.applyPurchase(canonical,current);
+            // Keep other v5 previews usable. Even when the USD price rounds to
+            // the same cent, an older zero-point preview needs a fresh lookup.
+            if (FobPricing.zeroPointAdjustment(product) != FobPricing.zeroPointAdjustment(canonical))
+                throw AppException.conflict("0票点报价规则已更新，请重新查询SKU后报价");
             canonical.set("pricing",FobPricing.pricing(canonical,rate,config));
         }
         var result=calculate(request,canonical,rate);

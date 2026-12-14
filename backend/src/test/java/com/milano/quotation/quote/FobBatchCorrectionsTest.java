@@ -5,6 +5,14 @@ import java.math.BigDecimal;
 import static org.junit.jupiter.api.Assertions.*;
 
 class FobBatchCorrectionsTest {
+    @Test void requeryWithZeroPointAdjustmentChangesOnlyTheFreshQuote() {
+        var old = FobQuotationTest.input().path("fob");
+        var fresh = old.deepCopy();
+        ((ObjectNode)fresh.path("product")).putObject("invoicePricing").put("mode","zero-tax-point");
+        assertTrue(FobBatchCorrections.sourceChanged(old, fresh));
+        assertFalse(FobBatchCorrections.sourceChanged(fresh, fresh.deepCopy()));
+        assertFalse(old.path("product").has("invoicePricing"));
+    }
     @Test void correctionCannotDropOrReplaceTheSavedInvoiceClassification(){
         var before=FobQuotation.object();before.putObject("product").put("classification","rebate-fob");
         assertDoesNotThrow(()->FobBatchCorrections.assertSameClassification(before,before.deepCopy()));

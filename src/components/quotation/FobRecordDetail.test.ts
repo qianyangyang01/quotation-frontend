@@ -30,6 +30,39 @@ async function mount(record = savedRecord()) {
 }
 afterEach(() => { app?.unmount(); document.body.innerHTML = ''; clearPricingTestPermissions() })
 
+it.each([false,true])('displays the saved zero-point rule without repricing the record (adjusted %s)',async adjusted=>{
+  setPricingTestPermissions(['quote','purchase'])
+  const record = savedRecord(), fob = record.fob!
+  fob.product.classification = 'ordinary-fob'
+  fob.product.invoicePricing = {mode:adjusted?'zero-tax-point':'ordinary-invoice-tax-point',policyVersion:5,
+    basePurchaseCny:15.5,sourceTaxPoint:0,effectiveTaxPoint:adjusted ? .01 : 0,sourceIncludedCny:15.5}
+  fob.rate=6.65
+  fob.quantity=50
+  const price=adjusted?'2.81':'2.78'
+  Object.assign(fob.tiers![0]!,{minQty:1,purchaseCny:15.5,taxIncludedCny:adjusted?15.655:15.5,freightCny:.315,
+    costCny:adjusted?15.97:15.815,declaredUsd:price,undeclaredUsd:price})
+  fob.displayMode='tiers'
+  fob.current={minQty:50,maxQty:50,unit:'件',extraCny:0,declaredUsd:price,undeclaredUsd:price}
+  const small = adjusted ? '2.99' : '2.96'
+  fob.ranges=[
+    {minQty:1,maxQty:12,unit:'件',extraCny:1,declaredUsd:small,undeclaredUsd:small},
+    {minQty:13,maxQty:null,unit:'件',extraCny:0,declaredUsd:price,undeclaredUsd:price},
+  ]
+  const original = JSON.stringify(record)
+  const host = await mount(record)
+  expect(host.querySelector('.final-price strong')?.textContent).toBe(price)
+  const steps = host.querySelectorAll('.fob-calculation')
+  expect(steps[0]?.textContent).toContain('1–12件')
+  expect(steps[0]?.textContent).toContain('$'+small)
+  expect(steps[1]?.textContent).toContain('13件起')
+  expect(steps[1]?.textContent).toContain('$'+price)
+  expect(host.textContent).not.toContain('本次数量的计算过程')
+  expect(host.querySelector('.finance-meta')?.textContent).toContain(adjusted?'采购票点 0%，报价按 1% 计算':'计价票点0%（原计价口径）')
+  expect(host.textContent).toContain(adjusted?'15.50 ×（1 + 1%）= ¥15.655':'15.50 ×（1 + 0%）= ¥15.50')
+  expect(host.textContent).toContain(adjusted?'15.655 + 0.315 = ¥15.97':'15.50 + 0.315 = ¥15.815')
+  expect(JSON.stringify(record)).toBe(original)
+})
+
 it.each([false,true])('shows the whole batch snapshot and preserves cost permissions (%s)',async purchase=>{
   setPricingTestPermissions(purchase?['quote','purchase']:['quote'])
   const record=savedRecord(),item=record.fob!

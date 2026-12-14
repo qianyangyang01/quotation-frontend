@@ -9,6 +9,31 @@ let app:App|undefined
 const row={minQty:1,maxQty:null,unit:'件',purchaseCny:45,taxIncludedCny:49.5,freightCny:.6,costCny:50.1,declaredUsd:'7.52',undeclaredUsd:'7.52',smallOrderUsd:'7.67',thresholdQty:4}
 const product=():FobQuoteProduct=>({sku:'OLD001',source:'fob',category:'',weight:'',notices:[],classification:'rebate-fob',invoiceType:'',invoicePricing:{mode:'legacy-ten-point',policyVersion:3,basePurchaseCny:45,baseIncludedCny:49.5,assumedTaxPoint:.1,ruleSource:'legacy-fob-default'},pricing:{version:1,policyVersion:3,rate:7.2,fobCoefficient:1.08,rows:[row]},parsed:{minOrderQty:1,orderMultiple:1,priceTiers:[{minQty:1,maxQty:null,unit:'件',unitPriceCny:45}],freight:{quantity:100,totalFreightCny:60,unitFreightCny:.6,basis:'百件运费',estimated:false}}})
 beforeEach(()=>setPricingTestPermissions())
+it('keeps an explicit zero separate from a missing invoice type and from a real 1% ticket',async()=>{
+  const p=reactive(product())
+  p.pricing!.policyVersion=5
+  p.invoicePricing={mode:'zero-tax-point',policyVersion:5,basePurchaseCny:45,sourceTaxPoint:0,effectiveTaxPoint:.01,
+    verificationRequired:true,ruleSource:'procurement-tax-point',missingFields:['专票类型']}
+  const adjusted={...row,taxIncludedCny:45.45,costCny:46.05,declaredUsd:'6.91',undeclaredUsd:'6.91',smallOrderUsd:'7.06',thresholdQty:5}
+  p.pricing!.rows=[adjusted]
+  const host=document.createElement('div')
+  document.body.append(host)
+  app=createApp(Details,{product:p,rate:7.2,row:adjusted,quantity:100,finalUsd:'6.91'})
+  app.mount(host)
+  expect(fobTierQuotes(p,7.2)[0]?.costCny).toBe(46.05)
+  expect(host.textContent).toContain('采购票点 0%，报价按 1% 计算')
+  expect(host.textContent).toContain('45.00 ×（1 + 1%）= ¥45.45')
+  expect(host.textContent).toContain('专票类型')
+  expect(host.textContent).not.toContain('10点')
+  p.invoiceType='普票'
+  expect(()=>fobTierQuotes(p,7.2)).toThrow('重新查询')
+  p.invoiceType='专票1'
+  p.invoicePricing={...p.invoicePricing,mode:'actual-tax-point',verificationRequired:false,sourceTaxPoint:.01}
+  await nextTick()
+  expect(host.querySelector('.legacy-invoice-notice')).toBeNull()
+  expect(host.textContent).toContain('采用数据源实际票点')
+  expect(host.textContent).not.toContain('采购票点 0%')
+})
 afterEach(()=>{app?.unmount();document.body.innerHTML='';clearPricingTestPermissions()})
 function mount(extraCny=0){const host=document.createElement('div');document.body.append(host);app=createApp(Details,{product:product(),rate:7.2,row,quantity:extraCny?1:100,extraCny,finalUsd:extraCny?'7.67':'7.52'});app.mount(host);return host.textContent!}
 it('shows the assumed rule separately without pretending procurement was confirmed',()=>{

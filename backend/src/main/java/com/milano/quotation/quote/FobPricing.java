@@ -12,6 +12,8 @@ import java.util.Set;
 /** Only this server-side policy owns classification coefficients. */
 public final class FobPricing {
     public static final int POLICY_VERSION = 5;
+    private static final String ZERO_POINT_MODE = "zero-tax-point";
+    private static final BigDecimal ZERO_POINT_RATE = new BigDecimal("0.01");
     public static final String KEY = "fob-pricing";
     public static final Set<String> CLASSES = Set.of("rebate-fob", "rebate-cfr-cif", "ordinary-fob");
     public static ObjectNode defaults() {
@@ -55,6 +57,39 @@ public final class FobPricing {
     static boolean missingTaxPoint(JsonNode raw) {
         var tax=raw.path("taxPoint");
         return tax.isMissingNode()||tax.isNull()||tax.isTextual()&&tax.asText().isBlank();
+    }
+    static boolean zeroPointAdjustment(JsonNode product) {
+        return ZERO_POINT_MODE.equals(product.at("/invoicePricing/mode").asText());
+    }
+    // Validate the supplier's price at 0% first. Apply the quote-only adjustment
+    // once to every original tier, before adding domestic freight.
+    private static void applyZeroPoint(ObjectNode product, JsonNode raw, BigDecimal base, BigDecimal anchor, boolean missingType, boolean specialColumns) {
+        var policy = (ObjectNode) product.path("invoicePricing");
+        // A legacy included price may already contain an uplift. Only accept
+        // the supplier's original price or its exact cent-rounded equivalent.
+        if ("legacy_2026".equals(raw.path("dataSource").asText()) && "tax_included".equals(raw.path("purchasePriceBasis").asText())
+                && raw.hasNonNull("sourceQuotedPriceCny")) {
+            var original = positive(raw.path("sourceQuotedPriceCny"), "未税采购价");
+            if (original.compareTo(base) != 0) {
+                if (original.setScale(2, java.math.RoundingMode.HALF_UP).compareTo(base) != 0)
+                    invalid("采购票点为0%，但未税采购价和已含票价不一致");
+                var tiers = product.at("/parsed/priceTiers");
+                if (tiers.size() > 1 && tiers.get(1).path("unitPriceCny").decimalValue().compareTo(original) > 0)
+                    invalid("采购阶梯价格随数量上升，需核对档位");
+                // Only the quote copy gets the unrounded original. The archived source is unchanged.
+                ((ObjectNode) tiers.get(0)).put("unitPriceCny", original);
+                policy.put("basePurchaseCny", original);
+                base = original;
+            }
+        }
+        var factor = BigDecimal.ONE.add(ZERO_POINT_RATE);
+        policy.put("mode", ZERO_POINT_MODE).put("sourceTaxPoint", 0).put("effectiveTaxPoint", ZERO_POINT_RATE)
+            .put("fobInvoiceRatio", factor).put("baseIncludedCny", base.multiply(factor))
+            .put("procurementUnchanged", true).put("ruleSource", "procurement-tax-point")
+            .put("basisLabel", "采购票点为0%，各档采购价按1%加成，仅用于本次报价")
+            .put("verificationRequired", missingType);
+        if (anchor != null) policy.put("sourceIncludedCny", anchor);
+        if (missingType) policy.putArray("missingFields").add(specialColumns ? "专票类型" : "票类型");
     }
     /** Derive quote-time ticket costs without changing procurement tiers or source invoice fields. */
     static void applyPurchase(ObjectNode product,JsonNode raw) {
@@ -103,6 +138,10 @@ public final class FobPricing {
                     invalid("普通FOB含票价与最低起订档采购价、原票点不匹配");
             }
             if(included && anchor!=null && anchor.compareTo(base)!=0)invalid("普通FOB含票价与已含票的最低起订档不匹配");
+            if (raw.path("taxPoint").isNumber() && raw.path("taxPoint").decimalValue().signum() == 0) {
+                applyZeroPoint(product, raw, base, anchor, false, false);
+                return;
+            }
             // Already-included prices incur no extra tax. Report the source point,
             // when known, instead of displaying the unrelated 10-point fallback.
             boolean knownIncludedPoint = included && raw.path("taxPoint").isNumber()
@@ -128,19 +167,24 @@ public final class FobPricing {
                 invalid("票点必须为0至1的有效数值（13%填写0.13）");
             suppliedTax=tax.decimalValue();
         }
-        var tax=needsVerification?new BigDecimal("0.10"):suppliedTax;
         BigDecimal included=raw.hasNonNull("taxIncludedPriceCny")?positive(raw.path("taxIncludedPriceCny"),"起步含专票价"):null;
         if(basis.equals("tax_included")){
             if(included!=null&&included.compareTo(base)!=0)invalid("已含票阶梯的起步价与独立含票价不一致，禁止重复换算");
+        }else if(included!=null){
+            if(included.compareTo(base)<0)invalid("起步含票价低于起步采购原价");
+            if(included.compareTo(base.multiply(BigDecimal.valueOf(2)))>0)invalid("起步含票价超过原价2倍，需核对资料");
+            if(suppliedTax!=null&&included.subtract(base.multiply(BigDecimal.ONE.add(suppliedTax))).abs().compareTo(new BigDecimal("0.005"))>0)
+                invalid("起步含票价与实际票点计算不一致");
+            policy.put("sourceIncludedCny",included);
+        }
+        if (suppliedTax != null && suppliedTax.signum() == 0) {
+            applyZeroPoint(product, raw, base, included, missingType, specialColumns);
+            return;
+        }
+        var tax=needsVerification?new BigDecimal("0.10"):suppliedTax;
+        if(basis.equals("tax_included")){
             policy.put("mode","included").put("baseIncludedCny",base).put("fobInvoiceRatio",BigDecimal.ONE);
         }else{
-            if(included!=null){
-                if(included.compareTo(base)<0)invalid("起步含票价低于起步采购原价");
-                if(included.compareTo(base.multiply(BigDecimal.valueOf(2)))>0)invalid("起步含票价超过原价2倍，需核对资料");
-                if(suppliedTax!=null&&included.subtract(base.multiply(BigDecimal.ONE.add(suppliedTax))).abs().compareTo(new BigDecimal("0.005"))>0)
-                    invalid("起步含票价与实际票点计算不一致");
-                policy.put("sourceIncludedCny",included);
-            }
             policy.put("mode",needsVerification?"default-tax-point":"actual-tax-point")
                 .put("baseIncludedCny",base.multiply(BigDecimal.ONE.add(tax))).put("fobInvoiceRatio",BigDecimal.ONE.add(tax));
         }
@@ -158,7 +202,7 @@ public final class FobPricing {
         if(policy.path("mode").asText().equals("ordinary-invoice-tax-point"))
             return purchase.compareTo(policy.path("basePurchaseCny").decimalValue())==0 ? policy.path("baseIncludedCny").decimalValue()
                 : purchase.multiply(BigDecimal.ONE.add(policy.path("effectiveTaxPoint").decimalValue()));
-        if(Set.of("actual-tax-point","default-tax-point","ordinary-fixed-ticket").contains(policy.path("mode").asText()))return purchase.multiply(BigDecimal.ONE.add(policy.path("effectiveTaxPoint").decimalValue()));
+        if(Set.of(ZERO_POINT_MODE,"actual-tax-point","default-tax-point","ordinary-fixed-ticket").contains(policy.path("mode").asText()))return purchase.multiply(BigDecimal.ONE.add(policy.path("effectiveTaxPoint").decimalValue()));
         if(policy.path("mode").asText().equals("legacy-ten-point"))return purchase.multiply(new BigDecimal("1.10"));
         return policy.path("mode").asText().equals("ratio")
             ? purchase.multiply(policy.path("baseIncludedCny").decimalValue()).divide(policy.path("basePurchaseCny").decimalValue(),MathContext.DECIMAL128)
