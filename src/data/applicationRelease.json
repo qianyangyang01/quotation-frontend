@@ -1,14 +1,14 @@
 {
-  "version": "quotation-2026.12.15-03-sf-rate-audit",
+  "version": "quotation-2026.12.15-04-shimo-paste",
   "publishedOn": "2026-12-15",
   "policy": "optional",
   "requiredEpoch": "notice-v1",
-  "title": "顺丰公布价与折扣核对",
+  "title": "采购资料支持石墨整行粘贴",
   "features": [
     {
-      "title": "分开显示公布价和计费价",
-      "description": "公布价调整、计费公斤价不变的档位单独列出。新导入的顺丰公斤价保留原始数字，折扣与表内折后价不符时标红，保留表内折后价供审核。",
-      "location": "物流价格批量审核与版本详情"
+      "title": "只填了 SKU、类别和 1688 链接也能整行粘贴",
+      "description": "从石墨新版采购表复制完整行，无需表头。系统会从商品标题的超链接提取 1688 网址。已有 SKU 的空白字段保留原值，请在预览中核对类别和货源链接。",
+      "location": "采购资料维护 · 统一粘贴资料（五档）和粘贴新增"
     }
   ]
 }
