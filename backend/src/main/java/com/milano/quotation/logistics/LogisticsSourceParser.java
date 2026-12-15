@@ -21,7 +21,7 @@ import javax.xml.parsers.DocumentBuilderFactory;
 /** Original workbooks are evidence, never executable instructions. No macros/evaluator/network. */
 @Service
 public class LogisticsSourceParser {
-    public static final String VERSION="fanzhirun-kuailv-cents-2026.12.11-v37";
+    public static final String VERSION="sf-next-discount-2026.12.15-v38";
     private static final Set<String> HUAHAI_CONFIRMED_UNMARKED_COUNTRIES = Set.of(
             "阿根廷", "塞浦路斯", "印度", "印度尼西亚", "墨西哥", "菲律宾", "新加坡", "土耳其", "俄罗斯", "韩国", "泰国");
     private static final String HUAHAI_MARKED_WEIGHT_CLAUSE =
@@ -2198,23 +2198,49 @@ public class LogisticsSourceParser {
     private void parseSfPhilippines(Source s,int r,Columns h,Map<String,ObjectNode> channels,String file) {
         var target=selected(s,"顺丰",SfPhilippinesTariff.CHANNEL,"",r,channels,true);
         if(target==null)return;
-        String weight=clean(s.text(r,10)).toUpperCase(Locale.ROOT);
+        // SF added a second discount/net pair after J. Choose by header, never by
+        // whether this particular row has a usable settlement amount.
+        boolean discountedNext=h!=null&&clean(s.text(h.headerRow,10)).matches("折扣|折扣率");
+        int limit=discountedNext?12:10, remote=limit+1;
+        String weight=clean(s.text(r,limit)).toUpperCase(Locale.ROOT);
         if(h==null||!clean(s.text(h.headerRow,6)).equalsIgnoreCase("首重0.1kg")
                 ||!s.text(h.headerRow,8).contains("折扣后")||!clean(s.text(h.headerRow,9)).equalsIgnoreCase("续重0.1kg")
+                ||(discountedNext&&!clean(s.text(h.headerRow,11)).matches("折扣后(运费|金额)"))
+                ||!clean(s.text(h.headerRow,limit)).equalsIgnoreCase("计费重量限制(kg)")
+                ||!clean(s.text(h.headerRow,remote)).equals("偏远附加费/票")
                 ||!s.text(r,3).equals("菲律宾")||!weight.matches("(?:<=|≤)30KG\\(首重0\\.1KG[,，]续重0\\.1KG\\)")
-                ||!s.text(r,11).contains("偏远附加费取消")||s.resolvedTexts(r).stream().anyMatch(t->t.matches(".*(关停|停收|暂停|停运).*")))
+                ||!s.text(r,remote).contains("偏远附加费取消")||s.resolvedTexts(r).stream().anyMatch(t->t.matches("(?s).*(关停|停收|暂停|停运).*")))
             throw AppException.unprocessable("顺丰菲律宾首续重表头、限重或服务条件变化，第"+(r+1)+"行");
-        var first=new BigDecimal(s.numberText(r,8));var next=new BigDecimal(s.numberText(r,9));
-        if(first.signum()<=0||next.signum()<=0)throw AppException.unprocessable("顺丰菲律宾首续重金额缺失");
+        var first=sfPhilippinesAmount(s,r,8);
+        var next=sfPhilippinesAmount(s,r,9);
+        if(discountedNext) {
+            var discount=sfPhilippinesAmount(s,r,10);
+            var settlement=sfPhilippinesAmount(s,r,11);
+            if(discount.compareTo(BigDecimal.ONE)>0||next.multiply(discount).compareTo(settlement)!=0)
+                throw AppException.unprocessable("顺丰菲律宾续重原价、折扣和折后运费不一致，第"+(r+1)+"行");
+            next=settlement;
+        }
         var row=mapper.createObjectNode().put("currency","CNY").put("pricingModel",SfPhilippinesTariff.MODEL)
                 .put("countryCode","PH").put("areaName","菲律宾").put("sourceCountry","菲律宾").put("sourceCountryCode","PH")
                 .put("zoneName",s.text(r,4)).put("weightFromKg",0).put("weightToKg",30).put("weightFromInclusive",false).put("weightToInclusive",true)
-                .put("sourceWeightRange",s.text(r,10)).put("minChargeWeightKg",0.1).put("billingStepKg",0.1)
+                .put("sourceWeightRange",s.text(r,limit)).put("minChargeWeightKg",0.1).put("billingStepKg",0.1)
                 .put("firstWeightKg",0.1).put("firstWeightPrice",first).put("nextWeightKg",0.1).put("nextWeightPrice",next)
-                .put("pricePerKg",0).put("registrationFee",0).put("notes",s.text(r,11));
+                .put("pricePerKg",0).put("registrationFee",0).put("notes",s.text(r,remote));
         var eta=java.util.regex.Pattern.compile("(\\d+)\\s*[-–]\\s*(\\d+)").matcher(s.text(r,5));
         if(eta.matches())row.put("etaMinDays",Integer.parseInt(eta.group(1))).put("etaMaxDays",Integer.parseInt(eta.group(2))).put("etaSource","source-row");
         add(target,row,s,r,file);s.priceCellsParsed+=2;
+    }
+
+    private static BigDecimal sfPhilippinesAmount(Source source,int row,int col) {
+        var cell=source.cell(row,col);
+        // Display formats may round a 0.92 discount to 0.9 or a 7.36 price to 7.4.
+        // Read the numeric value (including an existing cache), never evaluate a formula.
+        if(cell!=null&&cell.getRowIndex()==row&&cell.getColumnIndex()==col
+                &&(cell.getCellType()==CellType.NUMERIC||cell.getCellType()==CellType.FORMULA
+                &&cell.getCachedFormulaResultType()==CellType.NUMERIC&&!cell.getCellFormula().contains("["))
+                &&!DateUtil.isCellDateFormatted(cell)&&cell.getNumericCellValue()>0)
+            return BigDecimal.valueOf(cell.getNumericCellValue());
+        throw AppException.unprocessable("顺丰菲律宾首续重金额或折扣缺失或无效："+new CellReference(row,col).formatAsString());
     }
 
     private void add(ObjectNode target,ObjectNode row,Source source,int r,String file) {

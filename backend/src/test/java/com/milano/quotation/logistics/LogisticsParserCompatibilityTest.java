@@ -6,6 +6,9 @@ import static org.junit.jupiter.api.Assertions.*;
 class LogisticsParserCompatibilityTest {
     @Test void onlyExplicitlyReviewedProducerVersionsAreAccepted(){
         assertEquals("",LogisticsParserCompatibility.blockingReason(LogisticsSourceParser.VERSION));
+        assertEquals("",LogisticsParserCompatibility.blockingReason("fanzhirun-kuailv-cents-2026.12.11-v37"));
+        assertEquals("",LogisticsParserCompatibility.blockingReason("sf-next-discount-2026.12.15-v38"));
+        assertFalse(LogisticsParserCompatibility.blockingReason("sf-next-discount-2026.12.15-v38-unknown").isBlank());
         assertEquals("",LogisticsParserCompatibility.blockingReason("wanbang-specialb-sensitive-name-2026.11.21-v26"));
         assertEquals("",LogisticsParserCompatibility.blockingReason("yanwen-japan-first-next-2026.11.21-v27"));
         assertEquals("",LogisticsParserCompatibility.blockingReason("yunexpress-japan-first-next-2026.11.23-v28"));
