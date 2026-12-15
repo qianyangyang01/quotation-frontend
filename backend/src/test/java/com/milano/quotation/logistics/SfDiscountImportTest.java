@@ -22,6 +22,43 @@ class SfDiscountImportTest {
         }
     }
     JsonNode channel(byte[] bytes,String provider){var channels=parser.parse(bytes,provider+".xlsx").path("channels"); assertFalse(channels.isEmpty(),provider); return channels.get(0);}
+    @Test void oneDecimalDisplayCannotRoundAwayTheOriginalRateEvidence() throws Exception {
+        try(var book=new XSSFWorkbook(new ByteArrayInputStream(workbook("折扣后运费",.65,99,64.35)));
+            var bytes=new ByteArrayOutputStream()) {
+            var row=book.getSheetAt(0).getRow(1);
+            var style=book.createCellStyle();style.setDataFormat(book.createDataFormat().getFormat("0.0"));
+            for(int col=2;col<=4;col++)row.getCell(col).setCellStyle(style);
+            row.getCell(4).setCellFormula("C2*D2");row.getCell(4).setCellValue(64.35);
+            book.write(bytes);
+            var result=parser.parse(bytes.toByteArray(),"顺丰.xlsx");
+            var rate=result.at("/channels/0/rows/0");
+            assertEquals("0.65",rate.path("sourceDiscount").asText());
+            assertEquals("64.35",rate.path("sourceSettlementRate").asText());
+            assertEquals("64.35",rate.at("/rawValues/E2").asText());
+            assertTrue(result.at("/sheets/0/sourceCells").valueStream().anyMatch(r->"0.65".equals(r.path("D2").asText())));
+            assertFalse(rate.has("sourceRateWarning"));
+            assertEquals("99",result.at("/sfRateChecks/0/rows/0/sourceOriginalRate").asText());
+        }
+    }
+    @Test void discrepancyIsAdvisoryEvenWhenChannelWouldBeReused() throws Exception {
+        var old=parser.parse(workbook("折后运费","65%",108,64.35),"顺丰.xlsx");
+        var current=parser.parse(workbook("折后运费",.65,99,64.35),"顺丰.xlsx");
+        var row=old.at("/channels/0/rows/0");
+        assertEquals(64.35,row.path("pricePerKg").asDouble());
+        assertEquals(20,row.path("registrationFee").asInt());
+        assertEquals("70.2",row.path("sourceExpectedRate").asText());
+        assertTrue(row.path("sourceRateWarning").asText().contains("64.35"));
+        assertEquals(row.path("sourceRateWarning"),old.at("/sfRateChecks/0/rows/0/sourceRateWarning"));
+        assertTrue(old.at("/channels/0/quoteReady").asBoolean());
+        assertEquals(old.at("/channels/0/contentHash"),current.at("/channels/0/contentHash"));
+        assertFalse(current.at("/channels/0/rows/0").has("sourceRateWarning"));
+        assertFalse(channel(workbook("折后运费","6.5折",10.01,6.51),"顺丰").at("/rows/0").has("sourceRateWarning"));
+        assertFalse(channel(workbook("折后运费","",99,64.35),"顺丰").at("/rows/0").has("sourceRateWarning"));
+        var invalid=channel(workbook("折后运费","-",99,64.35),"顺丰").at("/rows/0");
+        assertTrue(invalid.has("sourceRateWarning"));
+        assertEquals(64.35,invalid.path("pricePerKg").asDouble());
+        assertFalse(parser.parse(workbook("折后运费",.65,99,64.35),"通邮.xlsx").has("sfRateChecks"));
+    }
     @Test void settlementAliasesOverrideOriginalAndDiscountWithoutDiscountingOperationFee() throws Exception {
         for(var header:new String[]{"折后运费","结算运费","SF折后","折扣后运费"}) {
             var c=channel(workbook(header,1,97,51),"顺丰");var row=c.path("rows").get(0);

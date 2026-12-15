@@ -8,6 +8,8 @@ import type { ImportCoverage } from './logisticsImportCoverage'
 export type Dataset = { id: string; name: string; status: 'active' | 'preparing' | 'archived'; revision: number; created_at: string }
 export type SourceIssue = { row: number; sourceSheet?: string; sourceRows?: number[]; relatedSourceSheet?: string; relatedSourceRow?: number; rawValues?: Record<string, unknown>; sourceEvidence?: Array<{ row: number; rawValues: Record<string, unknown> }>; field: string; message: string; level: string; code?: string; rowKey?: string; relatedRowKey?: string; suggestedFields?: Partial<Price> }
 export type Price = {
+  sourceOriginalRate?: string; sourceOriginalRateCell?: string; sourceSettlementRate?: string; sourceSettlementRateCell?: string
+  sourceDiscount?: string; sourceDiscountCell?: string; sourceRateWarning?: string; sourceExpectedRate?: string
   areaName: string; countryCode: string; weightFromKg: number; weightToKg: number
   minChargeWeightKg?: number
   weightFromInclusive?: boolean; weightToInclusive?: boolean; pricePerKg?: number; registrationFee?: number
@@ -30,9 +32,11 @@ export type Diff = { key: string; type: DiffKind | string; kinds?: DiffKind[]; r
 export type MissingEtaRoute = { routeKey: string; status: 'missing' | 'partial' | 'conflict'; areaName: string; countryCode: string; zoneName?: string; originRegion?: string; sourceOriginRegion?: string; sourceProductCode?: string; sourceSheet?: string; sourceRow?: number }
 export type Version = { id: string; channelId: string; versionNumber: number; status: string; fileName: string; fingerprint: string; effectiveDateWarning?: string; effectiveDateRequiresConfirmation?: boolean; pricingReady?: boolean; quoteReady?: boolean; etaReady?: boolean; etaMissingCount?: number; errors: number; rowCount?: number; countryCount?: number; rows?: Price[]; issues?: SourceIssue[]; diffRows?: Diff[]; missingEtaRoutes?: MissingEtaRoute[]; blockingReasons?: string[]; reviewWarnings?: string[]; summary: Record<string, number>; basePublishedVersionId?: string; batchId?: string; sourceFileIndex?: number; importedAt?: string; importedBy?: string; publishedAt?: string; publishedBy?: string; auditNote?: string }
 export type Workspace = { dataset: Dataset; providers: Provider[]; channels: Channel[]; versions: Version[] }
-export type BatchResult = { channelId?: string; channelName: string; providerName: string; versionId?: string; status: string; message?: string; errors?: number; effectiveDateWarning?: string; effectiveDateRequiresConfirmation?: boolean; pricingReady?: boolean; etaReady?: boolean; etaMissingCount?: number; priceRows?: number; pendingReasons?: string[]; missingEtaRoutes?: MissingEtaRoute[]; blockingReasons?: string[]; reviewWarnings?: string[]; basePublishedVersionId?: string; summary?: Record<string, number>; issues?: SourceIssue[] }
+export type BatchResult = { sourceFileIndex?: number; channelId?: string; channelName: string; providerName: string; versionId?: string; status: string; message?: string; errors?: number; effectiveDateWarning?: string; effectiveDateRequiresConfirmation?: boolean; pricingReady?: boolean; etaReady?: boolean; etaMissingCount?: number; priceRows?: number; pendingReasons?: string[]; missingEtaRoutes?: MissingEtaRoute[]; blockingReasons?: string[]; reviewWarnings?: string[]; basePublishedVersionId?: string; summary?: Record<string, number>; issues?: SourceIssue[] }
 type ImportReason = { message?: string; errorLocation?: string | null; errorAction?: string | null }
 export type ImportFileReport = ImportReason & {
+  parserVersion?: string
+  sfRateChecks?: Array<{ channelName: string; rows: import('./sfRateAudit').RateCheck[] }>
   fileName: string; originalFileName?: string; fileIndex?: number; status: string; retentionUntil?: string
   sourceEvidence?: { sha256: string }
   sheets?: Array<ImportReason & {

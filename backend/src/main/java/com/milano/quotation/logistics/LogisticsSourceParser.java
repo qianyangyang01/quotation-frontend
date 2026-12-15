@@ -21,7 +21,7 @@ import javax.xml.parsers.DocumentBuilderFactory;
 /** Original workbooks are evidence, never executable instructions. No macros/evaluator/network. */
 @Service
 public class LogisticsSourceParser {
-    public static final String VERSION="sf-import-resilience-2026.12.15-v39";
+    public static final String VERSION="sf-rate-audit-2026.12.15-v40";
     private static final Set<String> HUAHAI_CONFIRMED_UNMARKED_COUNTRIES = Set.of(
             "阿根廷", "塞浦路斯", "印度", "印度尼西亚", "墨西哥", "菲律宾", "新加坡", "土耳其", "俄罗斯", "韩国", "泰国");
     private static final String HUAHAI_MARKED_WEIGHT_CLAUSE =
@@ -312,6 +312,19 @@ public class LogisticsSourceParser {
             validateMergedSheets(c);
             LogisticsReadiness.apply(c,mapper);
             c.put("contentHash",businessHash((ArrayNode)c.path("rows")));items.add(c);
+        }
+        // A whole channel may reuse the live version when all billable fields match.
+        // Retain a compact source comparison for that batch without changing its price hash.
+        if(provider.equals("顺丰"))for(var c:items) {
+            var checks=mapper.createArrayNode();
+            for(var row:c.path("rows"))if(row.has("sourceOriginalRate") && row.has("rowKey")) {
+                var check=checks.addObject();
+                for(String field:List.of("rowKey","sourceOriginalRate","sourceOriginalRateCell","sourceSheet",
+                        "sourceRow","sourceRateWarning","sourceSettlementRateCell"))
+                    if(row.has(field))check.set(field,row.path(field));
+            }
+            if(!checks.isEmpty())result.withArray("sfRateChecks").addObject()
+                    .put("channelName",c.path("channelName").asText()).set("rows",checks);
         }
         int filtered=0,ambiguous=0,matched=0;
         for(var sheet:sheets)for(var match:sheet.path("channelMatches"))switch(match.path("status").asText()){
@@ -2798,6 +2811,43 @@ public class LogisticsSourceParser {
                 &&!clean(source.text(r,10)).matches("[0-9]+(?:\\.[0-9]+)?"))return c.weight;
         return 12;
     }
+    private static BigDecimal sfDiscount(Source source,int r,int col) {
+        Cell cell=source.cell(r,col);
+        if(cell==null || cell.getCellType()==CellType.FORMULA &&
+                (cell.getCellFormula().contains("[") || cell.getCachedFormulaResultType()!=CellType.NUMERIC))
+            throw new NumberFormatException();
+        String raw=clean(source.text(r,col));
+        BigDecimal discount;
+        if(cell.getCellType()==CellType.NUMERIC||cell.getCellType()==CellType.FORMULA)
+            discount=BigDecimal.valueOf(cell.getNumericCellValue());
+        else if(raw.endsWith("%")||raw.endsWith("％"))discount=new BigDecimal(raw.substring(0,raw.length()-1)).movePointLeft(2);
+        else if(raw.endsWith("折"))discount=new BigDecimal(raw.substring(0,raw.length()-1)).movePointLeft(1);
+        else discount=new BigDecimal(raw);
+        if(discount.signum()<=0||discount.compareTo(BigDecimal.ONE)>0)throw new NumberFormatException();
+        return discount;
+    }
+
+    // A supplied settlement remains authoritative. Audit its arithmetic without replacing it.
+    private void checkSfSettlement(ObjectNode row,Source source,int r,Columns columns) {
+        if(!row.has("pricePerKg") || row.path("sourceOriginalRate").asText().isBlank())return;
+        try {
+            var original=new BigDecimal(row.path("sourceOriginalRate").asText().trim());
+            var factor=sfDiscount(source,r,columns.discount);
+            var expected=original.multiply(factor).stripTrailingZeros();
+            var net=row.path("pricePerKg").decimalValue();
+            if(original.signum()<=0||net.signum()<=0 || Math.abs((long)expected.scale())>100)throw new NumberFormatException();
+            row.put("sourceExpectedRate",expected.toPlainString());
+            // Ignore floating-point noise and a legitimate settlement rounded to cents.
+            if(expected.subtract(net).abs().compareTo(new BigDecimal("0.00000001"))>0 &&
+                    expected.setScale(2,java.math.RoundingMode.HALF_UP).compareTo(net)!=0) {
+                row.put("sourceRateWarning","公布价 "+original.toPlainString()+" × "+factor.stripTrailingZeros().toPlainString()+
+                        " = "+expected.toPlainString()+"，表内折后价为 "+net.stripTrailingZeros().toPlainString()+" 元/kg");
+            }
+        } catch(NumberFormatException | ArithmeticException invalid) {
+            row.put("sourceRateWarning","公布价或折扣无法核算，请核对原表的折后价");
+        }
+    }
+
     private void sfPrice(ObjectNode out,Source source,int r,Columns columns,ObjectNode channel) {
         for(int col:columns.unknownSfSettlement)if(!sfPriceCellBlank(source.cell(r,col))) {
             String label=source.text(columns.headerRow,col);
@@ -2806,7 +2856,7 @@ public class LogisticsSourceParser {
             pending(out,"顺丰折后/结算价格列未识别");return;
         }
         for(var entry:Map.of("OriginalRate",columns.rate,"Discount",columns.discount,"SettlementRate",columns.settlement).entrySet()) {
-            if(entry.getValue()>=0)out.put("source"+entry.getKey(),source.text(r,entry.getValue()))
+            if(entry.getValue()>=0)out.put("source"+entry.getKey(),source.rateEvidence(r,entry.getValue()))
                     .put("source"+entry.getKey()+"Cell",source.address(r,entry.getValue()));
         }
         if(columns.ambiguousSfPrice) {
@@ -2821,17 +2871,10 @@ public class LogisticsSourceParser {
         int priceColumn=settlementPresent?columns.settlement:columns.rate;
         numeric(out,"pricePerKg",source,r,priceColumn,channel,false);
         out.put("sourcePricingBasis",settlementPresent?"settlement":discountPresent?"original-times-discount":"original");
+        if(settlementPresent && discountPresent)checkSfSettlement(out,source,r,columns);
         if(!settlementPresent && discountPresent) {
             try {
-                var cell=source.cell(r,columns.discount);
-                if(cell!=null&&cell.getCellType()==CellType.FORMULA && (cell.getCellFormula().contains("[")||cell.getCachedFormulaResultType()!=CellType.NUMERIC))throw new NumberFormatException();
-                String raw=clean(source.text(r,columns.discount));
-                BigDecimal discount;
-                if(cell!=null&&(cell.getCellType()==CellType.NUMERIC||cell.getCellType()==CellType.FORMULA))discount=BigDecimal.valueOf(cell.getNumericCellValue());
-                else if(raw.endsWith("%")||raw.endsWith("％"))discount=new BigDecimal(raw.substring(0,raw.length()-1)).movePointLeft(2);
-                else if(raw.endsWith("折"))discount=new BigDecimal(raw.substring(0,raw.length()-1)).movePointLeft(1);
-                else discount=new BigDecimal(raw);
-                if(discount.signum()<=0||discount.compareTo(BigDecimal.ONE)>0)throw new NumberFormatException();
+                var discount=sfDiscount(source,r,columns.discount);
                 if(out.has("pricePerKg"))out.put("pricePerKg",out.path("pricePerKg").decimalValue().multiply(discount).stripTrailingZeros());
                 out.put("sourceDiscountFactor",discount);
             } catch(Exception e) {
@@ -3042,6 +3085,19 @@ public class LogisticsSourceParser {
             for(var range:sheet.getMergedRegions())for(int row=range.getFirstRow();row<=Math.min(range.getLastRow(),lastContentRow);row++)merges.computeIfAbsent(row,k->new ArrayList<>()).add(range);
         }
         Cell cell(int r,int c){if(c<0)return null;for(var range:merges.getOrDefault(r,List.of()))if(range.isInRange(r,c)){r=range.getFirstRow();c=range.getFirstColumn();break;}var row=sheet.getRow(r);return row==null?null:row.getCell(c);}
+        // Keep formatting for header recognition, but retain numeric values in SF evidence.
+        final Map<Cell,String> rateValues=new IdentityHashMap<>();
+        String rateEvidence(int r,int c) {
+            Cell value=cell(r,c);
+            if(value!=null && (value.getCellType()==CellType.NUMERIC ||
+                    value.getCellType()==CellType.FORMULA && value.getCachedFormulaResultType()==CellType.NUMERIC
+                            && !value.getCellFormula().contains("[")) && !DateUtil.isCellDateFormatted(value)) {
+                String exact=BigDecimal.valueOf(value.getNumericCellValue()).stripTrailingZeros().toPlainString();
+                rateValues.put(value,exact);
+                return exact;
+            }
+            return text(r,c);
+        }
         String numberText(int r,int c){var cell=cell(r,c);if(parsingText(cell).isBlank())return "";return cell!=null&&cell.getCellType()==CellType.NUMERIC?Double.toString(cell.getNumericCellValue()):text(r,c);}
         String parsingText(Cell cell){if(cell==null)return "";return parsing.computeIfAbsent(cell,c->{var value=formatted.computeIfAbsent(c,formatter::formatCellValue).trim();boolean numeric=c.getCellType()==CellType.NUMERIC||(c.getCellType()==CellType.FORMULA&&c.getCachedFormulaResultType()==CellType.NUMERIC);return dateMetadata(value)||(numeric&&DateUtil.isCellDateFormatted(c))?"":value;});}
         String text(int r,int c){return parsingText(cell(r,c));}
@@ -3052,7 +3108,7 @@ public class LogisticsSourceParser {
         List<String> resolvedTexts(int r){var values=new ArrayList<String>();for(int c=0;c<width(r);c++){var value=text(r,c);if(!value.isBlank())values.add(value);}return values;}
         boolean rowEmpty(int r){return rowTexts(r).stream().allMatch(String::isBlank);}
         List<String> rowTexts(int r){var row=sheet.getRow(r);if(row==null)return List.of();var values=new ArrayList<String>();for(var c:row)values.add(parsingText(c));return values;}
-        ObjectNode rawRow(int r){var result=mapper.createObjectNode();var row=sheet.getRow(r);if(row!=null)for(var c:row){var v=formatted.computeIfAbsent(c,formatter::formatCellValue);if(!v.isBlank())result.put(c.getAddress().formatAsString(),v);}return result;}
+        ObjectNode rawRow(int r){var result=mapper.createObjectNode();var row=sheet.getRow(r);if(row!=null)for(var c:row){var v=rateValues.get(c);if(v==null)v=formatted.computeIfAbsent(c,formatter::formatCellValue);if(!v.isBlank())result.put(c.getAddress().formatAsString(),v);}return result;}
         boolean auxiliaryHeading(int r){
             // Fee words in a price row's remarks do not start a new table. Require a
             // standalone title or separate weight/fee column labels, not joined prose.

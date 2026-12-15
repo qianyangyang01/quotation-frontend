@@ -8,6 +8,7 @@ class LogisticsParserCompatibilityTest {
         assertEquals("",LogisticsParserCompatibility.blockingReason(LogisticsSourceParser.VERSION));
         assertEquals("",LogisticsParserCompatibility.blockingReason("fanzhirun-kuailv-cents-2026.12.11-v37"));
         assertEquals("",LogisticsParserCompatibility.blockingReason("sf-next-discount-2026.12.15-v38"));
+        assertEquals("",LogisticsParserCompatibility.blockingReason("sf-rate-audit-2026.12.15-v40"));
         assertEquals("",LogisticsParserCompatibility.blockingReason("sf-import-resilience-2026.12.15-v39"));
         assertFalse(LogisticsParserCompatibility.blockingReason("sf-import-resilience-2026.12.15-v39-unknown").isBlank());
         assertEquals("",LogisticsParserCompatibility.blockingReason("wanbang-specialb-sensitive-name-2026.11.21-v26"));

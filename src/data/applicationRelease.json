@@ -1,19 +1,14 @@
 {
-  "version": "quotation-2026.12.15-02-sf-import-resilience",
+  "version": "quotation-2026.12.15-03-sf-rate-audit",
   "publishedOn": "2026-12-15",
   "policy": "optional",
   "requiredEpoch": "notice-v1",
-  "title": "物流价表导入异常提示与顺丰表头识别",
+  "title": "顺丰公布价与折扣核对",
   "features": [
     {
-      "title": "顺丰菲律宾首续重按表头识别",
-      "description": "国际电商专递-CD 支持新旧两种表格。新表使用折后续重价，旧表沿用原续重价。表头或金额无法核实时，暂停该渠道更新，其他独立渠道仍可核对。",
-      "location": "物流价格批量审核"
-    },
-    {
-      "title": "导入出错时直接查看原因",
-      "description": "审核页列出异常文件、系统能定位的工作表和出错位置。需要修改价表时，请更正后重新上传。临时失败且原文件仍可用时，可直接重试。",
-      "location": "物流价格批量审核"
+      "title": "分开显示公布价和计费价",
+      "description": "公布价调整、计费公斤价不变的档位单独列出。新导入的顺丰公斤价保留原始数字，折扣与表内折后价不符时标红，保留表内折后价供审核。",
+      "location": "物流价格批量审核与版本详情"
     }
   ]
 }
