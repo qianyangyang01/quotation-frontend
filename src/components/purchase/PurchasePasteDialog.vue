@@ -36,8 +36,13 @@ function paste(event: ClipboardEvent, row: number, col: number) {
   if (busy.value || pending.value) return
   try {
     if (!event.clipboardData) throw new Error('未读取到剪贴板内容，请重新复制单元格区域')
-    const { rows: cells, skippedImageColumns } = readAutoPurchaseClipboardResult(event.clipboardData, col, columns.value)
+    const result = readAutoPurchaseClipboardResult(event.clipboardData, col, columns.value)
+    const { rows: cells, skippedImageColumns } = result
     grid.value = applyPurchasePaste(grid.value, cells, row, col, columns.value)
+    if ('sparseOffers' in result) {
+      message.value = '已按整行识别 SKU、类别和货源链接1，空白字段保留原值。请在预览中核对类别和网址。'
+      return
+    }
     message.value = cells.length ? `已粘贴${cells.length}行${skippedImageColumns ? '，已过滤前3列图片/空白列' : ''}，空白单元格已跳过并保留列位置` : '剪贴板中没有表格文字'
   } catch (error) { message.value = error instanceof Error ? error.message : '粘贴失败' }
 }

@@ -15,6 +15,11 @@ function cellText(node: Node): string {
 
 /** Parse into an inert template; copied markup is never mounted or executed. */
 export function parsePurchaseHtmlTable(html: string, maxRows = PURCHASE_PASTE_LIMIT, maxColumns = PURCHASE_PASTE_COLUMNS.length + 3, trimBlankSuffix = false): string[][] | null {
+  return parsePurchaseHtmlGrid(html, maxRows, maxColumns, trimBlankSuffix)?.rows ?? null
+}
+
+/** Keep original cells available for whole-row width and hyperlink inspection. */
+export function parsePurchaseHtmlGrid(html: string, maxRows: number, maxColumns: number, trimBlankSuffix: boolean) {
   if (!html.trim()) return null
   if (html.length > MAX_CLIPBOARD_LENGTH) throw new Error('粘贴内容过大，每次最多100行')
   const template = document.createElement('template')
@@ -43,7 +48,7 @@ export function parsePurchaseHtmlTable(html: string, maxRows = PURCHASE_PASTE_LI
     return values
   })
   while (rows.length && rows[rows.length - 1]!.every(value => !value.trim())) rows.pop()
-  return rows
+  return { rows, sourceRows }
 }
 
 /** Prefer actual cells, as text/plain may lose the quotes around multiline Excel cells. */

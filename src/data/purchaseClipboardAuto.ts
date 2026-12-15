@@ -1,4 +1,4 @@
-import { parsePurchaseHtmlTable, readUnifiedPurchaseClipboardResult } from './purchaseClipboard'
+import { parsePurchaseHtmlGrid, readUnifiedPurchaseClipboardResult } from './purchaseClipboard'
 import { PURCHASE_PASTE_COLUMNS, UNIFIED_PURCHASE_PASTE_COLUMNS, SPECIAL_PURCHASE_PASTE_COLUMNS, SPECIAL_UNIFIED_PURCHASE_PASTE_COLUMNS, PURCHASE_PASTE_LIMIT, parsePurchaseClipboard, validatePurchasePaste, type PurchasePasteColumns } from './purchasePaste'
 
 const layoutMessage = '无法唯一识别这段数据的列序，请连同表头复制一次；本次未写入。'
@@ -9,11 +9,43 @@ const trimSuffix = (row: string[]) => {
   return copy
 }
 
+// The last three blank cells distinguish the full 42-column sheet from the
+// old 39-column sheet, where the same positions mean auditNotes/similarSource.
+const fullLayout = SPECIAL_UNIFIED_PURCHASE_PASTE_COLUMNS
+const sourceIndex = (field: string) => 3 + fullLayout.findIndex(c => c[1] === field)
+const skuIndex = sourceIndex('sku')
+const categoryIndex = sourceIndex('category')
+const linkIndex = sourceIndex('sourceLink1')
+
+function offerUrl(value: string, cell?: HTMLTableCellElement) {
+  const anchors = cell?.querySelectorAll('a')
+  let url = value.trim()
+  if (anchors?.length) {
+    const anchor = anchors[0]!
+    if (anchors.length !== 1 || anchor.textContent?.trim() !== url) return
+    url = anchor.getAttribute('href')?.trim() || ''
+  }
+  // Do not forward Shimo's temporary access token or tracking parameters.
+  const id = /^https?:\/\/detail\.1688\.com\/offer\/(\d+)\.html(?:[?#][\s\S]*)?$/i.exec(url)?.[1]
+  if (id) return 'https://detail.1688.com/offer/' + id + '.html'
+}
+
+function sparseOffer(row: string[], width: number, tr?: HTMLTableRowElement) {
+  if (width < fullLayout.length + 3 || row.length !== linkIndex + 1 || !row.slice(0, 3).every(imageOrBlank)) return
+  if (row.some((value, i) => i >= 3 && value.trim() && ![skuIndex, categoryIndex, linkIndex].includes(i))) return
+  const sku = row[skuIndex]!.trim()
+  const category = row[categoryIndex]!.trim()
+  if (!sku || !category || !/[\p{L}]/u.test(category) || /[\r\n:：]/.test(category)) return
+  const sourceLink1 = offerUrl(row[linkIndex]!, tr?.cells[linkIndex])
+  if (!sourceLink1) return
+  return { sku, category, sourceLink1 }
+}
+
 /** Recognize standard layouts only when every nonblank field has one meaning.
  * Never choose a layout by price magnitude, selected account, or a saved default. */
 export function readAutoPurchaseClipboardResult(data: Pick<DataTransfer, 'getData'>, startColumn: number, columns: PurchasePasteColumns) {
-  const html = parsePurchaseHtmlTable(data.getData('text/html'), PURCHASE_PASTE_LIMIT + 1, SPECIAL_UNIFIED_PURCHASE_PASTE_COLUMNS.length + 4, true)
-  const source = html ?? parsePurchaseClipboard(data.getData('text/plain'))
+  const html = parsePurchaseHtmlGrid(data.getData('text/html'), PURCHASE_PASTE_LIMIT + 1, fullLayout.length + 4, true)
+  const source = html?.rows ?? parsePurchaseClipboard(data.getData('text/plain'))
   const hasHeader = source[0]?.some(value => value.normalize('NFKC').replace(/[\s*]/g, '').toLowerCase() === 'sku')
   if (hasHeader) {
     // Rectangularize only the empty suffix, including omitted trailing links.
@@ -29,6 +61,20 @@ export function readAutoPurchaseClipboardResult(data: Pick<DataTransfer, 'getDat
   if (startColumn > 0) {
     if (rows.some(row => row.length + startColumn > columns.length)) throw new Error('整行复制请从“报价日期”列粘贴；本次未写入')
     return { rows, skippedImageColumns: false }
+  }
+  const offers = rows.map((row, i) => {
+    const tr = html?.sourceRows[i]
+    return sparseOffer(row, tr?.cells.length ?? source[i]!.length, tr)
+  })
+  if (offers.some(Boolean)) {
+    // In a mixed selection keep the ordinary layout checks for every price.
+    offers.forEach((offer, i) => { if (offer) rows[i]![linkIndex] = offer.sourceLink1 })
+    if (offers.every((offer, i) => offer || !rows[i]!.length)) {
+      const mapped = offers.map(offer => columns.map(([, field]) =>
+        offer && (field === 'sku' || field === 'category' || field === 'sourceLink1') ? offer[field] : ''))
+      if (mapped.some(row => validatePurchasePaste([row], true, columns).issues.length)) throw new Error(layoutMessage)
+      return { rows: mapped, skippedImageColumns: true, sparseOffers: true }
+    }
   }
   const results = new Map<string, { rows: string[][]; skippedImageColumns: boolean }>()
   const layouts = [PURCHASE_PASTE_COLUMNS, SPECIAL_PURCHASE_PASTE_COLUMNS, UNIFIED_PURCHASE_PASTE_COLUMNS, SPECIAL_UNIFIED_PURCHASE_PASTE_COLUMNS]
@@ -56,5 +102,8 @@ export function readAutoPurchaseClipboardResult(data: Pick<DataTransfer, 'getDat
     }
   }
   if (results.size !== 1) throw new Error(layoutMessage)
-  return [...results.values()][0]!
+  const result = [...results.values()][0]!
+  const linkColumn = columns.findIndex(c => c[1] === 'sourceLink1')
+  if (offers.some((offer, i) => offer && result.rows[i]![linkColumn] !== offer.sourceLink1)) throw new Error(layoutMessage)
+  return result
 }

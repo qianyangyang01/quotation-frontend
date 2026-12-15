@@ -11,6 +11,40 @@ const clipboard = (rows: string[][], html: boolean, suffix = '') => ({ getData: 
   ? html ? `<table>${rows.map(row => `<tr>${row.map(value => `<td>${value === '[图片]' ? '<img src="https://example.com/image.png">' : value.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/\n/g,'<br>')}</td>`).join('')}${suffix}</tr>`).join('')}</table>` : ''
   : rows.map(row => row.map(value => `"${value.replace(/"/g,'""')}"`).join('\t')).join('\r\n') })
 
+const offerUrl = 'https://detail.1688.com/offer/777215391731.html'
+const sparse = () => Object.assign(Array<string>(42).fill(''), {
+  2: '[图片]', 6: 'ZF2600070', 34: '服装', 38: offerUrl + '?lang=en&accessToken=example',
+})
+it.each([false, true])('maps whole sparse rows but leaves old or incomplete layouts ambiguous, HTML=%s', html => {
+  const second = Object.assign(sparse(), { 6: 'ZF2600071', 34: '日用品' })
+  const result = readAutoPurchaseClipboardResult(clipboard([sparse(), second], html), 0, columns)
+  expect(validatePurchasePaste(result.rows, true, columns).records).toEqual([
+    { sourceRow: 1, sku: 'ZF2600070', category: '服装', sourceLink1: offerUrl },
+    { sourceRow: 2, sku: 'ZF2600071', category: '日用品', sourceLink1: offerUrl },
+  ])
+  const existing = columns.map(([, field]) => field === 'purchasePriceCny' ? '18.56' : '')
+  expect(applyPurchasePaste([existing], result.rows, 0, 0, columns)[0]![12]).toBe('18.56')
+  for (const row of [sparse().slice(0, 39), Object.assign(sparse(), { 38: '商品标题' }),
+    Object.assign(sparse(), { 20: '10', 21: '3' }), Object.assign(sparse(), { 6: '无效 SKU' }),
+    Object.assign(sparse(), { 38: 'https://detail.1688.com.example/offer/123.html' })]) {
+    expect(() => readAutoPurchaseClipboardResult(clipboard([row], html), 0, columns)).toThrow('无法唯一识别')
+  }
+})
+
+it('keeps the full row and its prices intact when pasted with a sparse product', () => {
+  const result = readAutoPurchaseClipboardResult(clipboard([sparse(), reportedShimoRow], true), 0, columns)
+  expect(result.rows[1]).toEqual(reportedShimoRow.slice(3, 42))
+  expect(validatePurchasePaste(result.rows, true, columns).records[0]).toEqual({
+    sourceRow: 1, sku: 'ZF2600070', category: '服装', sourceLink1: offerUrl,
+  })
+})
+
+it.each(['javascript:void(0)', 'https://detail.1688.com.evil.test/offer/777215391731.html', '//example.org'])(
+  'does not extract unsupported links from a title (%s)', href => {
+    const html = clipboard([sparse()], true).getData('text/html').replace(offerUrl + '?lang=en&amp;accessToken=example', '<a href="' + href + '">商品标题</a>')
+    expect(() => readAutoPurchaseClipboardResult({ getData: () => html }, 0, columns)).toThrow('无法唯一识别')
+  })
+
 it.each([false,true])('reproduces and fixes the exact Shimo whole-row failure, HTML=%s', html => {
   expect(reportedShimoRow).toHaveLength(45)
   const data = clipboard([reportedShimoRow], html)

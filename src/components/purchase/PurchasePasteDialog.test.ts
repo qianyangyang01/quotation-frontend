@@ -30,6 +30,29 @@ function preview(sku = 'P-1', action = 'update', notices: string[] = []) {
 }
 afterEach(() => { app?.unmount(); document.body.innerHTML = ''; vi.resetAllMocks(); vi.unstubAllGlobals() })
 
+it.each([false, true])('previews only the three populated fields from a Shimo product hyperlink, unified=%s', async unified => {
+  mount(unified)
+  const url = 'https://detail.1688.com/offer/777215391731.html'
+  const cells = Object.assign(Array<string>(42).fill(''), {
+    2: '<a href="https://uploader.shimo.im/f/image.png?accessToken=example">image</a>',
+    6: 'ZF2600070', 34: '服装',
+    38: '<a href="' + url + '?lang=en&amp;accessToken=example"><span>Women’s Mid-Length Trench Coat - Alibaba</span></a>',
+  })
+  await paste([], '<table><tr>' + cells.map(value => '<td>' + value + '</td>').join('') + '</tr></table>')
+  expect(cell(0, 3).value).toBe('ZF2600070')
+  expect(cell(0, unified ? 31 : 27).value).toBe('服装')
+  expect(cell(0, unified ? 35 : 31).value).toBe(url)
+  expect(document.querySelector('.paste-message')?.textContent).toContain('类别和货源链接1')
+  expect(request).not.toHaveBeenCalled()
+  request.mockResolvedValueOnce(preview('ZF2600070'))
+  button('预览并保存 1 条').click()
+  await tick()
+  expect(request).toHaveBeenCalledTimes(1)
+  expect(JSON.parse(request.mock.calls[0]![1].body)).toEqual([
+    { sourceRow: 1, sku: 'ZF2600070', category: '服装', sourceLink1: url },
+  ])
+})
+
 it('opens ready to paste and previews the reported Shimo row without a layout selector', async () => {
   mount(true)
   expect(document.activeElement).toBe(cell(0,0))
