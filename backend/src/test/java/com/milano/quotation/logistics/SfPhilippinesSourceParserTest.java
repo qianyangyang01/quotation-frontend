@@ -22,7 +22,7 @@ class SfPhilippinesSourceParserTest {
     private static final String LIMIT="<=30KG(首重0.1KG,续重0.1KG)";
     private static final List<String> ZIPS=List.of("1006","2818","5610","8604");
 
-    private byte[] workbook(boolean discountedNext, Consumer<XSSFWorkbook> edit) throws Exception {
+    byte[] workbook(boolean discountedNext, Consumer<XSSFWorkbook> edit) throws Exception {
         try(var book=new XSSFWorkbook()) {
             var sheet=book.createSheet(SfPhilippinesTariff.CHANNEL);
             var postal=book.createSheet(SfPhilippinesTariff.COVERAGE);
@@ -98,6 +98,97 @@ class SfPhilippinesSourceParserTest {
         var input=workbook(true,edit);
         var error=assertThrows(AppException.class,()->parser.parse(input,"顺丰.xlsx"));
         assertTrue(error.getMessage().contains(reason),error.getMessage());
+    }
+
+    static void shifted(XSSFWorkbook book) {
+        var sheet=book.getSheetAt(0);
+        // Reorder both price groups and identifying columns, leaving a gap and an explanation.
+        row(sheet,112,"分区代码","说明","限重(kg)","续重100g","","折扣率","折后金额",
+                "国家/地区","偏远附加费(元/票)","参考时效（工作日）","首重(0.1kg)","折扣","折扣后金额");
+        while(sheet.getNumMergedRegions()>0)sheet.removeMergedRegion(0);
+        row(sheet,115,"SG","新加坡",LIMIT,2,"",.92,1.84,"新加坡","105","3-5",23,.92,21.16);
+        for(int i=0;i<4;i++) {
+            var price=sheet.getRow(119+i);
+            row(sheet,119+i,"PH-"+(i+1),"按邮编分区",LIMIT,price.getCell(9).getNumericCellValue(),"",
+                    .92,price.getCell(11).getNumericCellValue(),"菲律宾","偏远附加费取消","6-10",
+                    price.getCell(6).getNumericCellValue(),.92,price.getCell(8).getNumericCellValue());
+        }
+    }
+
+    @Test void movedGroupsBlankColumnAndNamedFieldsStillSelectOnlyPhilippines() throws Exception {
+        var parsed=parser.parse(workbook(true,SfPhilippinesSourceParserTest::shifted),"顺丰.xlsx");
+        var prices=parsed.path("channels").get(0).path("rows");
+        assertEquals(4,prices.size());
+        for(int i=0;i<4;i++) {
+            var price=prices.get(i);
+            assertEquals("PH-"+(i+1),price.path("zoneName").asText());
+            assertEquals(ZIPS.get(i),price.path("zonePostalCode").asText());
+            assertEquals(6,price.path("etaMinDays").asInt());
+            assertEquals(10,price.path("etaMaxDays").asInt());
+            assertEquals(17.48,price.path("firstWeightPrice").asDouble());
+            assertEquals(7.36,price.path("nextWeightPrice").asDouble());
+            assertEquals("PH-4",price.path("priceSourceZone").asText());
+        }
+    }
+
+    @Test void independent100gSectionCanFollowOrdinaryRatesWithoutGenericHeaderAliases() throws Exception {
+        var parsed=parser.parse(workbook(true,b->{
+            shifted(b);
+            var sheet=b.getSheetAt(0);
+            row(sheet,0,"国家名称","Code","运费/kg","结算运费","专递操作费/票","计费重量限制（kg）","备注");
+            row(sheet,1,"新西兰","NZ",77,70.84,30.5,"1.001-5KG","PH-1");
+            var header=sheet.getRow(112);
+            header.getCell(2).setCellValue("重量上限(KG)");
+            header.getCell(7).setCellValue("中文名称");
+            header.getCell(10).setCellValue("首重100g");
+        }),"顺丰.xlsx");
+        var prices=parsed.path("channels").get(0).path("rows");
+        assertEquals(5,prices.size());
+        assertEquals("NZ",prices.get(0).path("countryCode").asText());
+        assertEquals(70.84,prices.get(0).path("pricePerKg").asDouble());
+        assertEquals(4,prices.valueStream().filter(SfPhilippinesTariff::applies).count());
+        assertEquals(7.36,prices.get(4).path("nextWeightPrice").asDouble());
+    }
+
+    @Test void expresslyNamedNetPricesCanBeOutsideTheirRateGroups() throws Exception {
+        var parsed=parser.parse(workbook(true,b->{
+            var sheet=b.getSheetAt(0);
+            sheet.getRow(112).getCell(8).setCellValue("续重折扣后运费");
+            sheet.getRow(112).getCell(11).setCellValue("首重折后运费");
+            for(int r=119;r<=122;r++) {
+                var price=sheet.getRow(r);
+                double first=price.getCell(8).getNumericCellValue(), next=price.getCell(11).getNumericCellValue();
+                price.createCell(8).setCellValue(next);
+                price.createCell(11).setCellValue(first);
+            }
+        }),"顺丰.xlsx");
+        var price=parsed.path("channels").get(0).path("rows").get(0);
+        assertEquals(17.48,price.path("firstWeightPrice").asDouble());
+        assertEquals(7.36,price.path("nextWeightPrice").asDouble());
+    }
+
+    @Test void uncertainDiscountOwnershipAndHiddenPriceColumnsBlockFallback() throws Exception {
+        rejects(b->b.getSheetAt(0).getRow(112).getCell(11).setCellValue("首重折后运费"),"归属冲突");
+        rejects(b->b.getSheetAt(0).getRow(112).getCell(10).setCellValue("首重折扣"),"归属冲突");
+        rejects(b->b.getSheetAt(0).getRow(112).getCell(9).setCellValue("续重0.2kg"),"表头");
+        rejects(b->b.getSheetAt(0).getRow(112).getCell(6).setCellValue("首重0.5kg"),"表头");
+        rejects(b->b.getSheetAt(0).getRow(119).getCell(7).setCellValue(.8),"首重原价、折扣和折后运费不一致");
+        rejects(b->b.getSheetAt(0).getRow(119).getCell(4).setCellValue("PH-5"),"分区无效");
+        rejects(b->{
+            var sheet=b.getSheetAt(0);
+            for(int r:List.of(112,119,120,121,122))sheet.getRow(r).getCell(11).setBlank();
+        },"不成对");
+        rejects(b->{
+            var header=b.getSheetAt(0).getRow(112);
+            header.getCell(10).setBlank();
+            header.getCell(11).setBlank();
+        },"K113");
+        var input=workbook(true,b->b.getSheetAt(0).getRow(112).getCell(11).setCellValue("未知价格标记"));
+        var error=assertThrows(AppException.class,()->parser.parse(input,"顺丰.xlsx"));
+        assertTrue(error.getMessage().startsWith("顺丰菲律宾"));
+        assertTrue(error.getMessage().contains("L113"));
+        assertTrue(error.getMessage().contains("请核对"));
+        assertFalse(error.getMessage().contains("未知价格标记"));
     }
 
     @Test void missingInvalidOrStaleNetPricesNeverFallBackToListPrice() throws Exception {

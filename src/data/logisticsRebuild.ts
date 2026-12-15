@@ -31,7 +31,20 @@ export type MissingEtaRoute = { routeKey: string; status: 'missing' | 'partial' 
 export type Version = { id: string; channelId: string; versionNumber: number; status: string; fileName: string; fingerprint: string; effectiveDateWarning?: string; effectiveDateRequiresConfirmation?: boolean; pricingReady?: boolean; quoteReady?: boolean; etaReady?: boolean; etaMissingCount?: number; errors: number; rowCount?: number; countryCount?: number; rows?: Price[]; issues?: SourceIssue[]; diffRows?: Diff[]; missingEtaRoutes?: MissingEtaRoute[]; blockingReasons?: string[]; reviewWarnings?: string[]; summary: Record<string, number>; basePublishedVersionId?: string; batchId?: string; sourceFileIndex?: number; importedAt?: string; importedBy?: string; publishedAt?: string; publishedBy?: string; auditNote?: string }
 export type Workspace = { dataset: Dataset; providers: Provider[]; channels: Channel[]; versions: Version[] }
 export type BatchResult = { channelId?: string; channelName: string; providerName: string; versionId?: string; status: string; message?: string; errors?: number; effectiveDateWarning?: string; effectiveDateRequiresConfirmation?: boolean; pricingReady?: boolean; etaReady?: boolean; etaMissingCount?: number; priceRows?: number; pendingReasons?: string[]; missingEtaRoutes?: MissingEtaRoute[]; blockingReasons?: string[]; reviewWarnings?: string[]; basePublishedVersionId?: string; summary?: Record<string, number>; issues?: SourceIssue[] }
-export type Batch = { id: string; dataset_id: string; status: string; phase: string; created_at: string; payload: { coverage?: ImportCoverage; scopeRevision?: number; matchedChannels?: number; filteredChannels?: number; ambiguousChannels?: number; progress: number; elapsedMs?: number; error?: string; etaReady?: boolean; etaMissingCount?: number; missingEtaRoutes?: Array<MissingEtaRoute & { providerName?: string; channelName?: string }>; blockingReasons?: string[]; reviewWarnings?: string[]; totalFiles?: number; processedFiles?: number; currentFileIndex?: number; currentFileName?: string; totalChannels?: number; processedChannels?: number; currentChannelName?: string; files: Array<{ name: string; size?: number; sha256?: string; lifecycleStatus?: string; deletedAt?: string; deleteError?: string }>; fileReports?: Array<{ fileName: string; status: string; message?: string; retentionUntil?: string; sourceEvidence?: { sha256: string }; sheets?: Array<{ name: string; status: string; channelMatches?: Array<{ providerName: string; channelName: string; sourceRow: number; status: string; reason: string }>; templateStatus?: string; priceRows?: number; errors?: number; message?: string; filteredFirstNextRows?: number[]; filteredOtherRows?: Array<{ row: number; reason: string }> }> }>; results: BatchResult[] } }
+type ImportReason = { message?: string; errorLocation?: string | null; errorAction?: string | null }
+export type ImportFileReport = ImportReason & {
+  fileName: string; originalFileName?: string; fileIndex?: number; status: string; retentionUntil?: string
+  sourceEvidence?: { sha256: string }
+  sheets?: Array<ImportReason & {
+    name: string; status: string; templateStatus?: string; priceRows?: number; errors?: number
+    channelMatches?: Array<{ providerName: string; channelName: string; sourceRow: number; status: string; reason: string }>
+    filteredFirstNextRows?: number[]; filteredOtherRows?: Array<{ row: number; reason: string }>
+  }>
+}
+export type Batch = { id: string; dataset_id: string; status: string; phase: string; created_at: string; payload: { coverage?: ImportCoverage; scopeRevision?: number; matchedChannels?: number; filteredChannels?: number; ambiguousChannels?: number; progress: number; elapsedMs?: number; error?: string; etaReady?: boolean; etaMissingCount?: number; missingEtaRoutes?: Array<MissingEtaRoute & { providerName?: string; channelName?: string }>; blockingReasons?: string[]; reviewWarnings?: string[]; totalFiles?: number; processedFiles?: number; currentFileIndex?: number; currentFileName?: string; totalChannels?: number; processedChannels?: number; currentChannelName?: string
+  files: Array<{ name: string; originalName?: string; size?: number; sha256?: string; lifecycleStatus?: string; retentionUntil?: string; deletedAt?: string; deleteError?: string }>
+  fileReports?: ImportFileReport[]; results: BatchResult[]
+} }
 export type BatchSummary = Pick<Batch, 'id' | 'status' | 'phase' | 'created_at'> & { progress: number; files: Array<{ name: string }> }
 export type Mapping = { oldChannelId: string; oldName: string; newChannelId: string; status: string; candidates: Channel[] }
 export type Cutover = { previewToken: string; sourceDatasetId: string; targetDatasetId: string; readyChannels: number; requiredReady: boolean; requiredConfirmed: boolean; requiredCount: number; requiredNotReady: Channel[]; unmappedChannels: number; mappings: Mapping[]; pendingChannels: Channel[]; draftsToReprice?: number; bindingChanges?: Array<{ kind: string; id: string; path: string; before: string; after: string; status: string }> }
@@ -130,7 +143,6 @@ export function formatTransferBytes(value: number) {
 export function weightLabel(price: Price) {
   return `${price.weightFromInclusive ? '[' : '('}${Number((price.weightFromKg * 1000).toFixed(3))}, ${Number((price.weightToKg * 1000).toFixed(3))}${price.weightToInclusive === false ? ')' : ']'} g`
 }
-type ImportFileReport = NonNullable<Batch['payload']['fileReports']>[number]
 export function filteredImportFileOutcome(report: ImportFileReport) {
   if (report.status === 'match-pending') return {
     kind: 'ambiguous' as const,
@@ -152,7 +164,7 @@ export function filteredImportFileOutcome(report: ImportFileReport) {
 }
 export function completedBatchStage(batch: Pick<Batch, 'status' | 'payload'>) {
   if (batch.status !== 'completed') return ''
-  if (batch.payload.fileReports?.some(f => ['failed', 'template-pending'].includes(f.status))) return '存在文件解析失败或新模板待适配，请核对'
+  if (batch.payload.fileReports?.some(f => ['failed', 'template-pending', 'interrupted'].includes(f.status) || f.sheets?.some(sheet => sheet.templateStatus === 'adapter-required'))) return '存在文件解析失败或新模板待适配，请核对'
   const filtered = (batch.payload.fileReports || []).map(filteredImportFileOutcome).filter(outcome => outcome !== null)
   if (filtered.some(outcome => outcome.kind === 'ambiguous')) return '存在文件渠道归属待确认，请核对'
   if (filtered.some(outcome => outcome.kind === 'unmatched')) return '存在文件未匹配到可用的公司渠道，请核对'

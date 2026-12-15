@@ -1,19 +1,19 @@
 {
-  "version": "quotation-2026.12.14-01-fob-zero-point",
-  "publishedOn": "2026-12-14",
+  "version": "quotation-2026.12.15-02-sf-import-resilience",
+  "publishedOn": "2026-12-15",
   "policy": "optional",
   "requiredEpoch": "notice-v1",
-  "title": "三类 FOB 报价统一零票点计价",
+  "title": "物流价表导入异常提示与顺丰表头识别",
   "features": [
     {
-      "title": "采购票点为 0% 时，报价按 1% 计算",
-      "description": "普通 FOB、退税 FOB/EXW 和 CFR/CIF 的各档采购价加 1%，国内运费不加点。票点留空沿用原规则。请重新查询已打开的零票点商品后再对外报价。采购资料和已保存的报价保持原值。",
-      "location": "业务报价 · FOB 单条和批量报价"
+      "title": "顺丰菲律宾首续重按表头识别",
+      "description": "国际电商专递-CD 支持新旧两种表格。新表使用折后续重价，旧表沿用原续重价。表头或金额无法核实时，暂停该渠道更新，其他独立渠道仍可核对。",
+      "location": "物流价格批量审核"
     },
     {
-      "title": "区分阶梯价和本次数量的最终价",
-      "description": "阶梯计算明细标注各自适用的数量区间，便于核对小额订单加价。",
-      "location": "FOB 报价明细"
+      "title": "导入出错时直接查看原因",
+      "description": "审核页列出异常文件、系统能定位的工作表和出错位置。需要修改价表时，请更正后重新上传。临时失败且原文件仍可用时，可直接重试。",
+      "location": "物流价格批量审核"
     }
   ]
 }

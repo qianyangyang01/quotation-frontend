@@ -21,7 +21,7 @@ import javax.xml.parsers.DocumentBuilderFactory;
 /** Original workbooks are evidence, never executable instructions. No macros/evaluator/network. */
 @Service
 public class LogisticsSourceParser {
-    public static final String VERSION="sf-next-discount-2026.12.15-v38";
+    public static final String VERSION="sf-import-resilience-2026.12.15-v39";
     private static final Set<String> HUAHAI_CONFIRMED_UNMARKED_COUNTRIES = Set.of(
             "阿根廷", "塞浦路斯", "印度", "印度尼西亚", "墨西哥", "菲律宾", "新加坡", "土耳其", "俄罗斯", "韩国", "泰国");
     private static final String HUAHAI_MARKED_WEIGHT_CLAUSE =
@@ -51,6 +51,16 @@ public class LogisticsSourceParser {
         return parse(bytes,filename,new CompanyChannelScope(mapper.createObjectNode().put("enabled",false)));
     }
     public synchronized ObjectNode parse(byte[] bytes,String filename,CompanyChannelScope scope) {
+        return parseWorkbook(bytes,filename,scope,false);
+    }
+
+    // Only the review workflow can persist blocked channels and show their evidence.
+    // Validation and other strict callers must still receive malformed-input exceptions.
+    synchronized ObjectNode parseForReview(byte[] bytes,String filename,CompanyChannelScope scope) {
+        return parseWorkbook(bytes,filename,scope,true);
+    }
+
+    private ObjectNode parseWorkbook(byte[] bytes,String filename,CompanyChannelScope scope,boolean review) {
         if(bytes.length==0 || bytes.length>MAX_FILE_BYTES || filename==null || !filename.toLowerCase(Locale.ROOT).matches(".*\\.xlsx?$"))
             throw AppException.unprocessable("单个物流文件必须是100MB以内的.xls或.xlsx");
         var result=mapper.createObjectNode().put("fileName",filename).put("parserVersion",VERSION);
@@ -63,7 +73,8 @@ public class LogisticsSourceParser {
                 &&!scope.unrestricted()&&scope.match(provider,SFYD_COSMETICS,"").accepted();
         int postalSheets=0,cosmeticsSheets=0;
         Map<String,String> sfPostalZones=new TreeMap<>();
-        AppException sfPostalError=null;
+        AppException sfPostalError=null, sfPriceError=null;
+        ObjectNode sfPriceReport=null, sfPostalReport=null;
         boolean sfCd="顺丰".equals(provider)&&scope.match("顺丰",SfPhilippinesTariff.CHANNEL,"").accepted();
         if(provider.isBlank()&&scope.containsProvider(JisuSourceRules.PROVIDER)&&JisuSourceRules.providerEvidence(filename))provider=JisuSourceRules.PROVIDER;
         try(var book=new LogisticsSheetReader(bytes,filename,name->referenceOnlySheet(name)&&!systemMetadataCandidate(name)&&!(sfCd&&name.equals(SfPhilippinesTariff.COVERAGE)),provider.equals("捷易通达"))) {
@@ -74,7 +85,9 @@ public class LogisticsSourceParser {
                 if(cosmeticsOnly&&!SFYD_COSMETICS.equals(sheet.getSheetName())) {
                     report.put("status","filtered").put("priceCellsParsed",0).put("message","本次仅导入全球专线化妆品工作表");continue;
                 }
+                if(sfCd&&sheet.getSheetName().equals(SfPhilippinesTariff.CHANNEL))sfPriceReport=report;
                 if(sfCd&&sheet.getSheetName().equals(SfPhilippinesTariff.COVERAGE)){
+                    sfPostalReport=report;
                     // A carrier workbook can contain a reference for a channel outside this price import.
                     try {
                         if(book.isHidden(sheet)||!coverageSheets.add(SfPhilippinesTariff.COVERAGE))
@@ -176,6 +189,17 @@ public class LogisticsSourceParser {
                     else if(provider.equals("通邮") && (sheetChannel.contains("美国专线小包")||sheetChannel.contains("加拿大专线")||sheetChannel.equals("ebay挂号保建品")||sheetChannel.equals("通邮专线特货-澳大利亚"))) recognized=parseMatrix(source,provider,filename,parsed);
                     else recognized=parseTable(source,provider,filename,parsed);
                 }
+                } catch(AppException invalid) {
+                    // A changed SF layout invalidates the entire CD tariff, never a subset of its routes.
+                    // Only isolate an already identified channel. Other validation failures stay fatal.
+                    if(!review||report!=sfPriceReport||parsed.size()!=1||!Objects.toString(invalid.getMessage(),"").startsWith("顺丰菲律宾"))
+                        throw invalid;
+                    var cd=parsed.values().iterator().next();
+                    if(!SfPhilippinesTariff.CHANNEL.equals(cd.path("channelName").asText()))throw invalid;
+                    sfPriceError=invalid;
+                    report.set("sourceCells",source.raw());
+                    channels.put(identity(cd),cd);
+                    continue;
                 } catch(PriceRowLimit exceeded) {
                     report.put("status","filtered").put("priceRows",0).put("channels",0).put("errors",0)
                             .put("filteredPriceRows",source.parsedRows.size()).put("message","工作表超过500条价格行，可能存在表格错误，已整张跳过");
@@ -274,25 +298,15 @@ public class LogisticsSourceParser {
         }
         for(var c:channels.values()) {
             if(provider.equals("顺丰")&&c.path("channelName").asText().equals(SfPhilippinesTariff.CHANNEL)){
-                var zoneRates=new HashMap<String,ObjectNode>();
-                for(var value:c.path("rows"))if(SfPhilippinesTariff.applies(value)){
-                    var rate=(ObjectNode)value;String zone=rate.path("zoneName").asText();
-                    if(sfPostalError!=null)throw sfPostalError;
-                    if(zoneRates.putIfAbsent(zone,rate)!=null)throw AppException.unprocessable("顺丰菲律宾分区价重复："+zone);
-                    var zips=new ArrayList<String>();for(var entry:sfPostalZones.entrySet())if(entry.getValue().equals(zone))zips.add(entry.getKey());
-                    if(zips.isEmpty())throw AppException.unprocessable("顺丰菲律宾缺少可达邮编："+zone);
-                    rate.put("zonePostalCode",String.join(",",zips));
-                }
-                if((!zoneRates.isEmpty()||!sfPostalZones.isEmpty())&&!zoneRates.keySet().equals(SfPhilippinesTariff.ZONES))
-                    throw AppException.unprocessable("顺丰菲律宾须完整核对四个分区");
-                if (!zoneRates.isEmpty()) {
-                    var priceSource = zoneRates.get("PH-4");
-                    for (var rate : zoneRates.values()) {
-                        rate.set("firstWeightPrice", priceSource.get("firstWeightPrice"));
-                        rate.set("nextWeightPrice", priceSource.get("nextWeightPrice"));
-                        rate.put("priceSourceZone", "PH-4");
-                        rate.set("priceSourceRow", priceSource.get("sourceRow"));
-                    }
+                try {
+                    if(sfPriceError!=null)throw sfPriceError;
+                    if(sfPostalError!=null&&c.path("rows").valueStream().anyMatch(SfPhilippinesTariff::applies))
+                        throw sfPostalError;
+                    applySfPhilippines(c,sfPostalZones);
+                } catch(AppException invalid) {
+                    if(!review||sfPriceReport==null)throw invalid;
+                    var sourceReport=invalid==sfPostalError&&sfPostalReport!=null?sfPostalReport:sfPriceReport;
+                    blockSfReview(c,sfPriceReport,sourceReport,invalid);
                 }
             }
             validateMergedSheets(c);
@@ -1225,6 +1239,51 @@ public class LogisticsSourceParser {
         return ref.length()>=2&&candidate.length()>=4&&(ref.contains(candidate)||candidate.contains(ref));
     }
 
+    private static void applySfPhilippines(ObjectNode c,Map<String,String> sfPostalZones) {
+        var zoneRates=new HashMap<String,ObjectNode>();
+        for(var value:c.path("rows"))if(SfPhilippinesTariff.applies(value)){
+            var rate=(ObjectNode)value;String zone=rate.path("zoneName").asText();
+            if(zoneRates.putIfAbsent(zone,rate)!=null)throw AppException.unprocessable("顺丰菲律宾第"+rate.path("sourceRow").asInt()+"行分区价重复："+zone);
+            var zips=new ArrayList<String>();for(var entry:sfPostalZones.entrySet())if(entry.getValue().equals(zone))zips.add(entry.getKey());
+            if(zips.isEmpty())throw AppException.unprocessable("顺丰菲律宾缺少可达邮编："+zone);
+            rate.put("zonePostalCode",String.join(",",zips));
+        }
+        if((!zoneRates.isEmpty()||!sfPostalZones.isEmpty())&&!zoneRates.keySet().equals(SfPhilippinesTariff.ZONES))
+            throw AppException.unprocessable("顺丰菲律宾须完整核对四个分区");
+        if (!zoneRates.isEmpty()) {
+            var priceSource = zoneRates.get("PH-4");
+            for (var rate : zoneRates.values()) {
+                rate.set("firstWeightPrice", priceSource.get("firstWeightPrice"));
+                rate.set("nextWeightPrice", priceSource.get("nextWeightPrice"));
+                rate.put("priceSourceZone", "PH-4");
+                rate.set("priceSourceRow", priceSource.get("sourceRow"));
+            }
+        }
+    }
+
+    private void blockSfReview(ObjectNode cd,ObjectNode priceReport,ObjectNode sourceReport,AppException failure) {
+        String[] parts=failure.getMessage().split("。",2);
+        String message=parts[0];
+        String action=parts.length>1&&!parts[1].isBlank()?parts[1]:
+                "请核对 PH-1 至 PH-4 的价格、可达邮编和分区，对照原表修正后重新上传。";
+        var loc=Pattern.compile("([A-Z]{1,3})([1-9][0-9]{0,6})|第([1-9][0-9]{0,6})行").matcher(message);
+        int row=0;
+        String location="";
+        if(loc.find()) {
+            location=loc.group();
+            row=Integer.parseInt(loc.group(3)!=null?loc.group(3):loc.group(2));
+        }
+        priceReport.put("status","blocked").put("priceRows",0).put("priceCellsParsed",0)
+                .put("channels",1).put("errors",1);
+        sourceReport.put("templateStatus","adapter-required").put("message",message)
+                .put("errorLocation",location).put("errorAction",action);
+        cd.putArray("rows");
+        cd.putArray("issues");
+        cd.put("validRows",0).put("errors",1).put("templateStatus","adapter-required").put("parserVersion",VERSION);
+        issue(cd,row,"菲律宾首续重及邮编",message+"。"+action,"error");
+        ((ObjectNode)cd.path("issues").get(0)).put("sourceSheet",sourceReport.path("name").asText());
+    }
+
     private void validateMergedSheets(ObjectNode channel) {
         var rows=new ArrayList<JsonNode>();channel.path("rows").forEach(rows::add);
         for(int i=0;i<rows.size();i++)for(int j=i+1;j<rows.size();j++) {
@@ -1630,10 +1689,17 @@ public class LogisticsSourceParser {
             var rowText=String.join("|",source.rowTexts(r).stream().filter(value->!value.isBlank()).toList());
             if(rowText.isBlank()&&source.width(r)>0)rowText=String.join("|",source.resolvedTexts(r));
             if(rowText.isBlank())continue;
-            if(provider.equals("顺丰")&&source.sheet.getSheetName().equals(SfPhilippinesTariff.CHANNEL)
-                    &&SfPhilippinesTariff.ZONES.contains(source.text(r,4))){
-                parseSfPhilippines(source,r,columns,channels,file);
-                continue;
+            if(provider.equals("顺丰")&&source.sheet.getSheetName().equals(SfPhilippinesTariff.CHANNEL)){
+                if(rowText.contains("首重")&&rowText.contains("续重")) {
+                    var phHeader=sfPhSection(source,r);
+                    if(phHeader!=null) {
+                        columns=phHeader;recognized=true;auxiliary=-1;example=false;sourceNotes=false;continue;
+                    }
+                }
+                if(sfPhilippinesRow(source,r,columns)){
+                    parseSfPhilippines(source,r,columns,channels,file);
+                    continue;
+                }
             }
             if(referenceSection(source,r)) {
                 columns=null;sourceNotes=true;source.referenceRows.add(r);continue;
@@ -2195,43 +2261,137 @@ public class LogisticsSourceParser {
         }
         if(!row.path("weightFromInclusive").asBoolean())pending(row,"原表重量下限为严格大于，最低计重及各档起点需物流商确认");
     }
+    private static final Pattern SF_PH_ANCHOR=Pattern.compile("(首重|续重)(?:0\\.1KG|100G|0\\.1公斤|100克|\\(0\\.1KG\\)|\\(100G\\))(?:原价|运费)?");
+
+    private static String sfPhLabel(Source s,int r,int c) {
+        return clean(java.text.Normalizer.normalize(s.text(r,c),java.text.Normalizer.Form.NFKC)).toUpperCase(Locale.ROOT);
+    }
+
+    private static String sfPhField(String label) {
+        return switch(label) {
+            case "国家","国家名称","国家/地区","国家(地区)","目的国","国家中文名","中文名称" -> "国家";
+            case "CODE","COUNTRYCODE","国家简码","国家代码","分区","分区代码","分区编码","分区编号" -> "分区";
+            case "时效","参考时效","参考时效(工作日)","参考时效(天)","运输时效","时效(工作日)" -> "时效";
+            case "计费重量限制(KG)","计费重量限制","重量限制(KG)","重量限制","限重(KG)","限重","重量上限(KG)" -> "限重";
+            case "偏远附加费/票","偏远附加费(元/票)","偏远附加费","偏远地区附加费/票","偏远费/票" -> "偏远费";
+            default -> "";
+        };
+    }
+
+    // Only two distinct rate headings start a section. Weight-limit sentences in kg
+    // rows also contain both keywords and must not switch the parser to first/next.
+    private static Columns sfPhSection(Source s,int r) {
+        var section=new Columns();
+        section.headerRow=r;
+        for(int c=0;c<s.width(r);c++) {
+            var label=sfPhLabel(s,r,c);
+            if(SF_PH_ANCHOR.matcher(label).matches()) {
+                if(label.startsWith("首重"))section.firstPrice=c;
+                else section.nextPrice=c;
+            }
+            switch(sfPhField(label)) {
+                case "国家" -> section.country=c;
+                case "分区" -> section.countryCode=c;
+            }
+        }
+        return section.firstPrice>=0&&section.nextPrice>=0?section:null;
+    }
+
+    private static boolean sfPhilippinesRow(Source s,int r,Columns h) {
+        // The same sheet also contains regular kg rates and other countries' first/next rates.
+        if(h!=null&&h.rate>=0)return false;
+        if(h!=null&&h.countryCode>=0&&s.text(r,h.countryCode).startsWith("PH-"))return true;
+        if(h!=null&&h.country>=0)return s.text(r,h.country).equals("菲律宾");
+        var values=s.resolvedTexts(r);
+        return values.contains("菲律宾")&&values.stream().anyMatch(v->v.startsWith("PH-"));
+    }
+
+    private static AppException sfPhHeaderError(int header,String reason) {
+        return AppException.unprocessable("顺丰菲律宾第"+(header+1)+"行表头"+reason+"。请核对首重、续重各自的原价、折扣和折后运费列，以及限重和偏远费列。");
+    }
+
+    private static Map<String,Integer> sfPhilippinesColumns(Source s,int header,int row) {
+        var fields=new HashMap<String,Integer>();
+        String group="";
+        for(int c=0;c<Math.max(s.width(header),s.width(row));c++) {
+            String label=sfPhLabel(s,header,c);
+            // A blank heading with data could conceal a new settlement rate.
+            if(label.isBlank()&&s.text(row,c).isBlank())continue;
+            if(label.matches("序号|NO\\.?|COUNTRY|国家英文名|英文名称"))continue;
+            if(label.matches("说明|备注|服务说明|时效说明|备注说明")) {
+                String note=s.text(row,c);
+                if(note.matches("(?s).*(加收|附加费|另收|额外收费|折扣|结算|[0-9]元).*")||note.matches("[0-9.]+%?"))
+                    throw AppException.unprocessable("顺丰菲律宾 "+s.address(row,c)+" 的说明可能包含新的费用条件。请先核对计费规则，不要将费用列当作备注。");
+                continue;
+            }
+            String field=sfPhField(label);
+            if(SF_PH_ANCHOR.matcher(label).matches()) {
+                group=label.substring(0,2);
+                field=group+"原价";
+            } else if(field.isEmpty()) {
+                // Bare discount/net headings belong to the preceding 100g rate.
+                // Explicitly qualified headings may move independently of that group.
+                boolean qualified=label.startsWith("首重")||label.startsWith("续重");
+                String owner=qualified?label.substring(0,2):group;
+                String kind=switch(qualified?label.substring(2):label) {
+                    case "折扣","折扣率" -> "折扣";
+                    case "折扣后运费","折扣后金额","折后运费","折后金额","折后价","结算运费" -> "折后运费";
+                    default -> "";
+                };
+                if(kind.isEmpty()||owner.isEmpty())
+                    throw sfPhHeaderError(header,new CellReference(header,c).formatAsString()+"无法确认列的用途或计价归属");
+                field=owner+kind;
+            }
+            if(fields.putIfAbsent(field,c)!=null)throw sfPhHeaderError(header,"中"+field+"重复或归属冲突");
+        }
+        for(String required:List.of("国家","分区","时效","首重原价","首重折扣","首重折后运费","续重原价","限重","偏远费"))
+            if(!fields.containsKey(required))throw sfPhHeaderError(header,"缺少"+required);
+        if(fields.containsKey("续重折扣")!=fields.containsKey("续重折后运费"))
+            throw sfPhHeaderError(header,"中的续重折扣和折后运费不成对，不能回退到原价");
+        return fields;
+    }
+
     private void parseSfPhilippines(Source s,int r,Columns h,Map<String,ObjectNode> channels,String file) {
         var target=selected(s,"顺丰",SfPhilippinesTariff.CHANNEL,"",r,channels,true);
         if(target==null)return;
-        // SF added a second discount/net pair after J. Choose by header, never by
-        // whether this particular row has a usable settlement amount.
-        boolean discountedNext=h!=null&&clean(s.text(h.headerRow,10)).matches("折扣|折扣率");
-        int limit=discountedNext?12:10, remote=limit+1;
+        if(h==null)throw AppException.unprocessable("顺丰菲律宾第"+(r+1)+"行找不到对应表头。请核对本段首重和续重是否均标明 0.1kg。");
+        if(s.resolvedTexts(r).stream().anyMatch(t->t.matches("(?s).*(关停|停收|暂停|停运|停止收寄).*")))
+            throw AppException.unprocessable("顺丰菲律宾第"+(r+1)+"行服务条件包含停运说明。请向物流商核对该分区是否仍可收寄。");
+        var fields=sfPhilippinesColumns(s,h.headerRow,r);
+        String zone=s.text(r,fields.get("分区"));
+        if(!s.text(r,fields.get("国家")).equals("菲律宾")||!SfPhilippinesTariff.ZONES.contains(zone))
+            throw AppException.unprocessable("顺丰菲律宾第"+(r+1)+"行国家或分区无效。请核对国家名称和 PH-1 至 PH-4 的分区代码。");
+        int limit=fields.get("限重"),remote=fields.get("偏远费");
         String weight=clean(s.text(r,limit)).toUpperCase(Locale.ROOT);
-        if(h==null||!clean(s.text(h.headerRow,6)).equalsIgnoreCase("首重0.1kg")
-                ||!s.text(h.headerRow,8).contains("折扣后")||!clean(s.text(h.headerRow,9)).equalsIgnoreCase("续重0.1kg")
-                ||(discountedNext&&!clean(s.text(h.headerRow,11)).matches("折扣后(运费|金额)"))
-                ||!clean(s.text(h.headerRow,limit)).equalsIgnoreCase("计费重量限制(kg)")
-                ||!clean(s.text(h.headerRow,remote)).equals("偏远附加费/票")
-                ||!s.text(r,3).equals("菲律宾")||!weight.matches("(?:<=|≤)30KG\\(首重0\\.1KG[,，]续重0\\.1KG\\)")
-                ||!s.text(r,remote).contains("偏远附加费取消")||s.resolvedTexts(r).stream().anyMatch(t->t.matches("(?s).*(关停|停收|暂停|停运).*")))
-            throw AppException.unprocessable("顺丰菲律宾首续重表头、限重或服务条件变化，第"+(r+1)+"行");
-        var first=sfPhilippinesAmount(s,r,8);
-        var next=sfPhilippinesAmount(s,r,9);
-        if(discountedNext) {
-            var discount=sfPhilippinesAmount(s,r,10);
-            var settlement=sfPhilippinesAmount(s,r,11);
-            if(discount.compareTo(BigDecimal.ONE)>0||next.multiply(discount).compareTo(settlement)!=0)
-                throw AppException.unprocessable("顺丰菲律宾续重原价、折扣和折后运费不一致，第"+(r+1)+"行");
-            next=settlement;
-        }
+        if(!weight.matches("(?:<=|≤)30KG\\(首重0\\.1KG[,，]续重0\\.1KG\\)"))
+            throw AppException.unprocessable("顺丰菲律宾"+s.address(r,limit)+"限重或计费步长变化。请核对是否仍限重 30kg、首续重均为 0.1kg。");
+        if(!s.text(r,remote).contains("偏远附加费取消"))
+            throw AppException.unprocessable("顺丰菲律宾第"+(r+1)+"行服务条件变化。请向物流商确认是否仍可收寄且已取消偏远附加费。");
+        var first=sfPhRate(s,r,fields,"首重");
+        var next=sfPhRate(s,r,fields,"续重");
         var row=mapper.createObjectNode().put("currency","CNY").put("pricingModel",SfPhilippinesTariff.MODEL)
                 .put("countryCode","PH").put("areaName","菲律宾").put("sourceCountry","菲律宾").put("sourceCountryCode","PH")
-                .put("zoneName",s.text(r,4)).put("weightFromKg",0).put("weightToKg",30).put("weightFromInclusive",false).put("weightToInclusive",true)
+                .put("zoneName",zone).put("weightFromKg",0).put("weightToKg",30).put("weightFromInclusive",false).put("weightToInclusive",true)
                 .put("sourceWeightRange",s.text(r,limit)).put("minChargeWeightKg",0.1).put("billingStepKg",0.1)
                 .put("firstWeightKg",0.1).put("firstWeightPrice",first).put("nextWeightKg",0.1).put("nextWeightPrice",next)
                 .put("pricePerKg",0).put("registrationFee",0).put("notes",s.text(r,remote));
-        var eta=java.util.regex.Pattern.compile("(\\d+)\\s*[-–]\\s*(\\d+)").matcher(s.text(r,5));
+        var eta=java.util.regex.Pattern.compile("(\\d+)\\s*[-–]\\s*(\\d+)").matcher(s.text(r,fields.get("时效")));
         if(eta.matches())row.put("etaMinDays",Integer.parseInt(eta.group(1))).put("etaMaxDays",Integer.parseInt(eta.group(2))).put("etaSource","source-row");
         add(target,row,s,r,file);s.priceCellsParsed+=2;
     }
 
-    private static BigDecimal sfPhilippinesAmount(Source source,int row,int col) {
+    private static BigDecimal sfPhRate(Source s,int r,Map<String,Integer> fields,String group) {
+        var original=sfPhilippinesAmount(s,r,fields.get(group+"原价"),group+"原价");
+        // Only the older, undiscounted next-weight layout may use its listed price.
+        if(!fields.containsKey(group+"折扣"))return original;
+        var discount=sfPhilippinesAmount(s,r,fields.get(group+"折扣"),group+"折扣");
+        var settlement=sfPhilippinesAmount(s,r,fields.get(group+"折后运费"),group+"折后运费");
+        if(discount.compareTo(BigDecimal.ONE)>0||original.multiply(discount).compareTo(settlement)!=0)
+            throw AppException.unprocessable("顺丰菲律宾第"+(r+1)+"行"+group+"原价、折扣和折后运费不一致。请核对折扣并重新计算、保存原表后再上传。");
+        return settlement;
+    }
+
+    private static BigDecimal sfPhilippinesAmount(Source source,int row,int col,String field) {
         var cell=source.cell(row,col);
         // Display formats may round a 0.92 discount to 0.9 or a 7.36 price to 7.4.
         // Read the numeric value (including an existing cache), never evaluate a formula.
@@ -2240,7 +2400,7 @@ public class LogisticsSourceParser {
                 &&cell.getCachedFormulaResultType()==CellType.NUMERIC&&!cell.getCellFormula().contains("["))
                 &&!DateUtil.isCellDateFormatted(cell)&&cell.getNumericCellValue()>0)
             return BigDecimal.valueOf(cell.getNumericCellValue());
-        throw AppException.unprocessable("顺丰菲律宾首续重金额或折扣缺失或无效："+new CellReference(row,col).formatAsString());
+        throw AppException.unprocessable("顺丰菲律宾 "+new CellReference(row,col).formatAsString()+" 的"+field+"缺失或无效。请核对正数金额和折扣，并重新计算、保存原表后再上传。");
     }
 
     private void add(ObjectNode target,ObjectNode row,Source source,int r,String file) {

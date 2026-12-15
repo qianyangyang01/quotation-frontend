@@ -3,6 +3,7 @@ import ChannelCoverageBadge from '@/components/logistics/ChannelCoverageBadge.vu
 import LogisticsPriceDisplayBoundary from '@/components/logistics/LogisticsPriceDisplayBoundary.vue'
 import { PriceChangesView as PriceChanges } from '@/components/logistics/priceChangesView'
 import { displayWeightGrams } from '@/services/quotationDecimal'
+import { importFileProblems, importSourceAvailable } from '@/data/logisticsImportProblems'
 import { coveragePublishInput, coveragePublishSummary } from '@/data/logisticsImportCoverage'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -182,13 +183,24 @@ const batchFocusCounts = computed(() => {
     issues: results.filter(batchResultHasIssues).length,
   }
 })
-const batchFailedFiles = computed(() => batch.value?.payload.fileReports?.filter(file => file.status === 'failed' || file.status === 'template-pending').length || 0)
+const batchInProgress = computed(() => ['queued', 'processing'].includes(batch.value?.status || ''))
+const fileProblems = computed(() => importFileProblems(batch.value))
+const canRetry = computed(() => !archived.value && fileProblems.value.some(file => file.retryable))
+const emptyFailure = computed(() => !batchResultCounts.value.total && fileProblems.value.length > 0)
+const parseComplete = computed(() => !batchInProgress.value && !fileProblems.value.length && batchResultCounts.value.total > 0)
+const showChannelReview = computed(() => !batchInProgress.value && !emptyFailure.value)
+const parseStep = computed(() => {
+  if (batchInProgress.value) return '解析文件'
+  if (fileProblems.value.length) return batchResultCounts.value.total ? '有文件需处理' : '解析未完成'
+  return batchResultCounts.value.total ? '已解析' : '未生成草稿'
+})
+function fileProblem(index: number) { return fileProblems.value.find(file => file.index === index) }
 const filteredBatchFiles = computed(() => (batch.value?.payload.fileReports || []).flatMap((report, index) => {
   const outcome = filteredImportFileOutcome(report)
   return outcome ? [{ ...outcome, index, fileName: report.fileName || batch.value?.payload.files[index]?.name || `文件 ${index + 1}` }] : []
 }))
 const unmatchedBatchFiles = computed(() => filteredBatchFiles.value.filter(file => file.kind !== 'first-next'))
-const batchFilesNeedingAttention = computed(() => batchFailedFiles.value + unmatchedBatchFiles.value.length)
+const batchFilesNeedingAttention = computed(() => new Set([...fileProblems.value, ...unmatchedBatchFiles.value].map(file => file.index)).size)
 function matchesUploadScope(providerName: string) {
   return matchesLogisticsProviderScope(uploadScope.value, uploadProviderName.value, providerName)
 }
@@ -318,12 +330,15 @@ function rangeBarStyle(row: Price, other?: Price) {
   const min = Math.min(Number(row.weightFromKg), Number(other?.weightFromKg ?? row.weightFromKg)), max = Math.max(Number(row.weightToKg), Number(other?.weightToKg ?? row.weightToKg)), span = Math.max(max - min, 0.001)
   return { marginLeft: `${((Number(row.weightFromKg) - min) / span) * 100}%`, width: `${Math.max(((Number(row.weightToKg) - Number(row.weightFromKg)) / span) * 100, 2)}%` }
 }
+function batchFileWarning(index: number) {
+  return !!fileProblem(index) || unmatchedBatchFiles.value.some(file => file.index === index)
+}
 function batchFileState(index: number) {
+  const problem = fileProblem(index)
+  if (problem) return problem.label
   const report = batch.value?.payload.fileReports?.[index]
   if (report?.status === 'match-pending') return '匹配待确认'
   if (report?.status === 'filtered') return filteredImportFileOutcome(report)?.kind === 'unmatched' ? '渠道未匹配' : '已过滤'
-  if (report?.status === 'failed') return '解析失败'
-  if (report?.status === 'template-pending') return report.sheets?.some(sheet => Number(sheet.priceRows) > 0) ? '部分工作表待适配' : '工作表待适配'
   if (report) return '已解析'
   if (batch.value?.status === 'failed' || batch.value?.status === 'interrupted') return '未完成'
   if (batch.value?.status === 'processing' && batch.value.payload.currentFileIndex === index) return '正在解析'
@@ -334,11 +349,7 @@ function batchFileHint(index: number) {
   const state = batchFileState(index), report = batch.value?.payload.fileReports?.[index]
   const filteredOutcome = report && filteredImportFileOutcome(report)
   if (filteredOutcome) return filteredOutcome.message
-  if (state === '解析失败') return report?.message || '解析失败，但服务器没有返回具体原因'
-  if (state.includes('工作表待适配')) {
-    const pending = report?.sheets?.filter(sheet => sheet.templateStatus === 'adapter-required').map(sheet => `${sheet.name}：${sheet.message || '价格结构未识别'}`) || []
-    return `${pending.length ? pending.join('；') : '部分价格结构未识别，请查看解析证据'}。原文件保留7天，修复后可重试；已识别价格仍需通过审核。`
-  }
+  if (fileProblem(index)) return ''
   if (state === '正在解析') return '文件仍在处理中，这不是解析失败；完成后会显示工作表、价格条数和异常原因。'
   if (state === '等待解析') return '尚未轮到这个文件解析。'
   if (state === '未完成') return batch.value?.payload.error || '批次提前结束，请重试后查看具体原因。'
@@ -443,7 +454,10 @@ function resetDetailTableScroll(behavior: ScrollBehavior = 'smooth') { versionDe
 async function changeDetailPage(nextPage: number) { detailPage.value = clampLogisticsPage(nextPage, detailTotalPages.value); await nextTick(); resetDetailTableScroll() }
 async function changeDetailSize(size: number) { detailPageSize.value = [10, 30, 50].includes(size) ? size : 10; detailPage.value = 0; await nextTick(); resetDetailTableScroll('auto') }
 function chooseFiles(event: Event) {
-  selectUploadFiles([...((event.target as HTMLInputElement).files || [])])
+  const chosen = [...((event.target as HTMLInputElement).files || [])]
+  if (!chosen.length) return
+  if (batch.value) closeBatch()
+  selectUploadFiles(chosen)
 }
 async function upload() {
   const validation = logisticsUploadError(files.value)
@@ -469,6 +483,25 @@ async function upload() {
   })
 }
 function cancelUpload() { cancelActiveUpload?.() }
+async function retryImport() {
+  const current = batch.value
+  if (!current || !canRetry.value) return
+  await run(async () => {
+    // The same batch may have been retried in another tab, or its source files may have expired.
+    const latest = await service.batch(current.id)
+    if (disposed || batch.value !== current || latest.id !== current.id || latest.dataset_id !== datasetId.value) return
+    const eligible = !archived.value && latest.status === current.status && importFileProblems(latest).some(file => file.retryable)
+    const next = eligible ? await service.retry(current.id) : latest
+    if (disposed || batch.value !== current) return
+    batch.value = next
+    readyPublishNote.value = ''
+    partialUpdateConfirmed.value = false
+    resetBatchResultView()
+    if (!eligible) message.value = '批次状态或原文件已变化，已显示最新结果。'
+    schedulePoll()
+    if (!batchInProgress.value) await refresh()
+  })
+}
 function schedulePoll() {
   clearTimeout(pollTimer)
   if (!batch.value || !['queued', 'processing'].includes(batch.value.status) || disposed) return
@@ -533,7 +566,7 @@ async function refreshImportCoverage() {
 }
 async function rollback() { await run(async () => { version.value = await service.rollback(version.value!, note.value); await invalidatePublishedLogisticsCache(); await refresh(); message.value = '已创建新的回滚版本，历史报价没有改写。' }) }
 async function publishReadyBatch() {
-  if (busy.value || !batch.value || !readyBatchResults.value.length || !readyPublishNote.value.trim() || ((readyBatchNeedsRemoval.value || readyBatchNeedsRisk.value) && !readyPublishConfirmed.value)) return
+  if (busy.value || !batch.value || batchInProgress.value || !readyBatchResults.value.length || !readyPublishNote.value.trim() || ((readyBatchNeedsRemoval.value || readyBatchNeedsRisk.value) && !readyPublishConfirmed.value)) return
   const batchId = batch.value.id
   let coverageInput: ReturnType<typeof coveragePublishInput>
   try { coverageInput = coveragePublishInput(importCoverage.value, partialUpdateConfirmed.value) }
@@ -577,19 +610,47 @@ onUnmounted(() => { disposed = true; clearTimeout(pollTimer); cancelActiveUpload
       <section v-if="tab === 'imports' && !version" class="stack">
         <div v-if="!batch" class="section-head"><p>刷新页面或重新登录后，可从这里找回最近一次上传及解析进度。</p><div class="channel-export-actions"><button class="outline-orange" :disabled="busy || workspaceLoading || !datasetId" title="导出当前物流库所有渠道的现行完整价格，包含全部国家、重量段和时效；默认过滤原表长篇说明，不受搜索或分页影响" @click="exportAllChannels">{{ exportingAllChannels ? '正在准备导出…' : '导出所有物流渠道' }}</button><button :disabled="busy || workspaceLoading" @click="run(openLatestImport)">查看最近导入</button></div></div>
         <template v-if="batch">
-          <p v-if="batch.payload.scopeRevision !== undefined" class="notice">清单版本 {{ batch.payload.scopeRevision }} · 已匹配 {{ batch.payload.matchedChannels || 0 }} · 已过滤 {{ batch.payload.filteredChannels || 0 }} · 匹配待确认 {{ batch.payload.ambiguousChannels || 0 }}</p>
-          <details v-if="batch.payload.fileReports?.some(report => report.sheets?.some(sheet => sheet.channelMatches?.length))" :open="unmatchedBatchFiles.length > 0" class="batch-channel-matches"><summary>渠道匹配与过滤报告</summary><div v-for="report in batch.payload.fileReports" :key="report.fileName"><h3>{{ report.fileName }}</h3><template v-for="sheet in report.sheets" :key="sheet.name"><p v-for="(match, i) in sheet.channelMatches" :key="i">{{ sheet.name }} · 第 {{ match.sourceRow }} 行 · {{ match.providerName }} / {{ match.channelName }}：{{ match.status === 'matched' ? '已匹配' : match.status === 'ambiguous' ? '待确认' : '已过滤' }}，{{ match.reason }}</p></template></div></details>
+          <p v-if="!batchInProgress && batch.payload.scopeRevision !== undefined" class="notice">清单版本 {{ batch.payload.scopeRevision }} · 已匹配 {{ batch.payload.matchedChannels || 0 }} · 已过滤 {{ batch.payload.filteredChannels || 0 }} · 匹配待确认 {{ batch.payload.ambiguousChannels || 0 }}</p>
           <div class="batch-review-workbench">
             <header class="review-workbench-head">
               <div class="review-title"><span class="review-icon">▤</span><div><p class="eyebrow">IMPORT REVIEW</p><h2>物流价格批量审核</h2><p>{{ batch.payload.files.map(file => file.name).join('、') }}</p></div></div>
-              <div class="review-steps" aria-label="审核步骤"><span :class="{ done: batchResultCounts.total > 0 }"><i>{{ batchResultCounts.total ? '✓' : '1' }}</i>{{ batchResultCounts.total ? '已解析' : batch.status === 'completed' ? '未生成草稿' : '解析文件' }}</span><b></b><span :class="{ current: batchResultCounts.draft || batchResultCounts.blocked }"><i>2</i>核对变化</span><b></b><span :class="{ done: batchResultCounts.total > 0 && !batchResultCounts.draft && !batchResultCounts.blocked && !batchFilesNeedingAttention }"><i>3</i>发布给财务</span></div>
+              <div class="review-steps" aria-label="审核步骤">
+                <span :class="{ done: parseComplete, attention: fileProblems.length }"><i>{{ parseComplete ? '✓' : '1' }}</i>{{ parseStep }}</span><b></b>
+                <span :class="{ current: !batchInProgress && (batchResultCounts.draft || batchResultCounts.blocked) }"><i>2</i>核对变化</span><b></b>
+                <span :class="{ done: !batchInProgress && batchResultCounts.total > 0 && !batchResultCounts.draft && !batchResultCounts.blocked && !batchFilesNeedingAttention }"><i>3</i>发布给财务</span>
+              </div>
               <div class="review-head-actions"><button :disabled="busy || batch.status !== 'completed'" @click="run(() => service.exportBatchStandardized(batch!.id))">导出关键字段</button><button :disabled="busy || batch.status !== 'completed'" @click="run(() => service.exportBatchDiff(batch!.id))">导出差异</button><button :disabled="busy" @click="closeBatch">返回渠道列表</button></div>
             </header>
 
-            <div v-if="['queued', 'processing'].includes(batch.status)" class="review-progress"><div><b>{{ uploadStatusText || statusLabel[batch.phase] || batch.phase }}</b><strong>{{ batch.payload.progress || 0 }}%</strong></div><progress :value="batch.payload.progress || 0" max="100" /></div>
-            <p v-if="batch.payload.error" class="notice error">批次失败原因：{{ batch.payload.error }}</p>
-            <section v-if="importCoverage" class="import-coverage notice" :class="{ error: importCoverage.partial }" aria-label="导入覆盖核对">
-              <b>现行渠道覆盖：{{ importCoverage.coveredChannels }} / {{ importCoverage.existingChannels }} 个已纳入本批</b>
+            <div v-if="batchInProgress" class="review-progress" role="status">
+              <div><b>{{ uploadStatusText || statusLabel[batch.phase] || batch.phase }}</b><strong v-if="batch.status !== 'queued'">{{ batch.payload.progress || 0 }}%</strong></div>
+              <progress :value="batch.status === 'queued' ? undefined : batch.payload.progress || 0" max="100" />
+            </div>
+            <section v-if="fileProblems.length" class="import-problems" role="alert" aria-label="导入问题">
+              <div class="problem-heading">
+                <h3>{{ fileProblems.length }} 个文件需处理</h3>
+                <span v-if="emptyFailure">本批没有生成渠道价格，现行运费未变。</span>
+                <span v-else-if="batchResultCounts.blocked === batchResultCounts.total">本批暂无可发布的渠道，请先核对以下问题。</span>
+                <span v-else>有问题的工作表请单独核对，其他渠道可继续审核。</span>
+                <button v-if="canRetry" type="button" class="retry-import" :disabled="busy" @click="retryImport">重试失败或中断的文件</button>
+                <button v-if="!archived" type="button" :disabled="busy" @click="logisticsFileInput?.click()">选择新文件</button>
+              </div>
+              <div class="problem-list" tabindex="0">
+                <article v-for="file in fileProblems" :key="file.index">
+                  <strong>{{ file.name }}</strong><b>{{ file.label }}</b>
+                  <p v-if="file.reason"><strong v-if="file.location">{{ file.location }} </strong>{{ file.reason }}</p>
+                  <div v-for="(sheet, i) in file.details" :key="i">
+                    <p><strong>《{{ sheet.name }}》{{ sheet.location }} </strong>{{ sheet.reason }}</p>
+                    <p v-if="sheet.action" class="problem-action">{{ sheet.action }}</p>
+                  </div>
+                  <p v-if="file.action" class="problem-action">{{ file.action }}</p>
+                </article>
+              </div>
+            </section>
+            <p v-if="!batchInProgress && batch.payload.error && !fileProblems.some(file => file.reason === batch!.payload.error)" class="notice error">{{ batch.payload.error }}</p>
+            <details v-if="!batchInProgress && batch.payload.fileReports?.some(report => report.sheets?.some(sheet => sheet.channelMatches?.length))" :open="unmatchedBatchFiles.length > 0" class="batch-channel-matches"><summary>渠道匹配与过滤报告</summary><div v-for="report in batch.payload.fileReports" :key="report.fileName"><h3>{{ report.fileName }}</h3><template v-for="sheet in report.sheets" :key="sheet.name"><p v-for="(match, i) in sheet.channelMatches" :key="i">{{ sheet.name }} · 第 {{ match.sourceRow }} 行 · {{ match.providerName }} / {{ match.channelName }}：{{ match.status === 'matched' ? '已匹配' : match.status === 'ambiguous' ? '待确认' : '已过滤' }}，{{ match.reason }}</p></template></div></details>
+            <section v-if="!batchInProgress && batchResultCounts.total && importCoverage" class="import-coverage notice" :class="{ error: importCoverage.partial }" aria-label="导入覆盖核对">
+              <b v-if="importCoverage.existingChannels">现行渠道覆盖：{{ importCoverage.coveredChannels }} / {{ importCoverage.existingChannels }} 个已纳入本批</b>
               <button :disabled="busy" @click="refreshImportCoverage">重新核对覆盖范围</button>
               <template v-if="importCoverage.partial">
                 <p>另有 {{ importCoverage.missingCount }} 个渠道未纳入本批核对，仍沿用原价格。上传新报价表或发布新增渠道，不代表该物流商的旧渠道已全部更新。</p>
@@ -598,41 +659,56 @@ onUnmounted(() => { disposed = true; clearTimeout(pollTimer); cancelActiveUpload
                 </ul></details>
                 <label class="check"><input v-model="partialUpdateConfirmed" :disabled="busy" type="checkbox">我已核对未更新清单，本次仅发布本批渠道，其余渠道保留原价</label>
               </template>
-              <p v-else>本批已纳入相关物流商的现行渠道；有变化的价格仍需审核发布，待处理项请单独核对。</p>
+              <p v-else-if="fileProblems.length">覆盖核对仅包含已识别的渠道，仍有文件需处理。</p>
+              <p v-else-if="!importCoverage.existingChannels">没有可供对比的现行渠道，请核对新增渠道。</p>
+              <p v-else>本批已纳入相关物流商的现行渠道，有变化的价格仍需审核发布，待处理项请单独核对。</p>
             </section>
-            <p v-else class="notice">未取得导入覆盖核对结果，暂不能批量发布。<button :disabled="busy" @click="refreshImportCoverage">核对覆盖范围</button></p>
-            <p v-if="outOfScopeBatchResults.length" class="notice error">本次按“{{ uploadProviderName }}”单物流商更新导入，但解析结果还包含 {{ [...new Set(outOfScopeBatchResults.map(item => item.providerName))].join('、') }}。这些渠道不会被一键发布，请核对文件后分别处理。</p>
-            <div class="batch-status-overview">
+            <p v-else-if="!batchInProgress && batchResultCounts.total" class="notice">未取得导入覆盖核对结果，暂不能批量发布。<button :disabled="busy" @click="refreshImportCoverage">核对覆盖范围</button></p>
+            <p v-if="!batchInProgress && outOfScopeBatchResults.length" class="notice error">本次按“{{ uploadProviderName }}”单物流商更新导入，但解析结果还包含 {{ [...new Set(outOfScopeBatchResults.map(item => item.providerName))].join('、') }}。这些渠道不会被一键发布，请核对文件后分别处理。</p>
+            <div v-if="showChannelReview" class="batch-status-overview">
               <nav class="batch-status-tabs" aria-label="渠道发布状态">
                 <button :class="{ active: batchResultStatus === 'all' }" @click="selectBatchStatus('all')"><span>全部渠道</span><b>{{ batchResultCounts.total }}</b></button>
                 <button v-for="key in (['draft', 'unchanged', 'blocked', 'published'] as const)" :key="key" :class="[key, { active: batchResultStatus === key }]" @click="selectBatchStatus(key)"><span>{{ batchReviewStatusLabels[key] }}</span><b>{{ batchResultCounts[key] }}</b></button>
               </nav>
               <p>全部 {{ batchResultCounts.total }} = 可发布 {{ batchResultCounts.draft }} + 无需发布 {{ batchResultCounts.unchanged }} + 待处理 {{ batchResultCounts.blocked }} + 本批已发布 {{ batchResultCounts.published }}<span>无需发布：与已生效版本一致</span></p>
             </div>
-            <nav class="review-focus-tabs batch-change-tabs" aria-label="变化类型筛选">
+            <nav v-if="showChannelReview" class="review-focus-tabs batch-change-tabs" aria-label="变化类型筛选">
               <span class="change-filter-label">变化类型<small>同一渠道可有多种变化</small></span>
               <button :class="{ active: batchResultFocus === 'all' }" @click="selectBatchFocus('all')">全部变化</button>
               <button :class="{ active: batchResultFocus === 'added' }" @click="selectBatchFocus('added')">新增渠道 <b>{{ batchFocusCounts.added }}</b></button>
               <button :class="{ active: batchResultFocus === 'price' }" @click="selectBatchFocus('price')">价格变化 <b>{{ batchFocusCounts.price }}</b></button>
               <button :class="{ active: batchResultFocus === 'range' }" @click="selectBatchFocus('range')">重量区间 <b>{{ batchFocusCounts.range }}</b></button>
             </nav>
-            <p v-for="file in filteredBatchFiles" :key="file.index" class="notice filtered-import-file" :class="{ error: file.kind !== 'first-next' }" :role="file.kind === 'first-next' ? 'status' : 'alert'"><b>{{ file.fileName }}</b>：{{ file.message }}</p>
-            <p v-if="batchFailedFiles" class="notice error">另有 {{ batchFailedFiles }} 个文件解析失败或待适配，未计入渠道总数。请在下方“原始文件与解析证据”查看。</p>
+            <p v-for="file in (batchInProgress ? [] : filteredBatchFiles)" :key="file.index" class="notice filtered-import-file" :class="{ error: file.kind !== 'first-next' }" :role="file.kind === 'first-next' ? 'status' : 'alert'"><b>{{ file.fileName }}</b>：{{ file.message }}</p>
 
-            <div class="batch-review-layout">
+            <div v-if="!batchInProgress" class="batch-review-layout">
               <section class="review-main-panel">
-                <div class="batch-result-toolbar"><label>搜索渠道<input v-model="batchResultQuery" placeholder="物流商或渠道名称"></label><label>物流商<select v-model="batchResultProvider"><option value="all">全部物流商</option><option v-for="provider in batchProviders" :key="provider" :value="provider">{{ provider }}</option></select></label></div>
-                <div class="scroll"><table class="batch-results-table"><thead><tr><th>渠道</th><th>本次变化</th><th>审核结论</th><th>操作</th></tr></thead><tbody><tr v-for="(r, i) in visibleBatchResults" :key="`${r.versionId || r.channelId || r.channelName}-${i}`" :class="{ 'row-has-issue': batchResultHasIssues(r) }"><td><b>{{ r.channelName }} <ChannelCoverageBadge :name="r.channelName" /></b><small>{{ r.providerName }} · {{ r.priceRows ? `${r.priceRows} 条价格` : '已生成价格版本' }}</small></td><td><b class="comparison-explanation">{{ batchComparisonSummary(r) }}</b><div v-if="r.summary" class="inline-change-summary"><span v-for="key in changeKeys" :key="key" :class="`change-${key}`">{{ diffLabel[key] }} {{ changeCount(r.summary, key) }}</span></div></td><td><strong class="review-status" :class="currentBatchResultStatus(r)">{{ batchReviewStatusLabels[currentBatchResultStatus(r)] }}</strong><small :class="{ warning: batchResultHasIssues(r) }">{{ r.message || batchResultReadiness(r) }}</small></td><td><button v-if="r.versionId" class="row-action" :disabled="busy" @click="openVersion(r.versionId)">{{ batchResultHasIssues(r) ? '修正问题' : '核对价格' }} →</button><details v-else open><summary>查看失败原因</summary><p>{{ r.message || '该渠道没有生成价格版本' }}</p><p v-for="(issue, j) in r.issues || []" :key="j">第 {{ issue.row || '—' }} 行 · {{ issue.field }}：{{ issue.message }}</p></details></td></tr><tr v-if="!visibleBatchResults.length"><td colspan="4" class="empty">{{ batch.status === 'completed' && !batchResultCounts.total ? '本批没有生成渠道价格草稿，请查看上方文件提示及过滤原因。' : '当前筛选条件没有渠道结果。' }}</td></tr></tbody></table></div>
-                <LogisticsPager class="batch-result-pager" :page="batchResultPage" :size="batchResultPageSize" :total="filteredBatchResults.length" :total-pages="batchResultTotalPages" :loading="busy" :size-options="batchResultPageSizes" aria-label="导入批次渠道结果分页" @page-change="changeBatchResultPage" @size-change="changeBatchResultSize" />
-                <details class="batch-source-files" :open="unmatchedBatchFiles.length > 0"><summary>原始文件与解析证据（{{ batch.payload.files.length }}）</summary><div class="batch-file-list"><details v-for="(file, i) in batch.payload.files" :key="i" :open="['解析失败', '渠道未匹配', '匹配待确认'].includes(batchFileState(i))"><summary><span>{{ file.name }}</span><b :class="{ warning: ['解析失败', '未完成', '渠道未匹配', '匹配待确认'].includes(batchFileState(i)) }">{{ batchFileState(i) }}</b><button :disabled="busy || file.lifecycleStatus === 'deleted'" @click.stop="run(() => service.original(batch!.id, i))">{{ file.lifecycleStatus === 'deleted' ? '原文件已删除' : '下载原文件' }}</button><button v-if="batch.payload.fileReports?.[i]?.sourceEvidence" :disabled="busy" @click.stop="run(() => service.evidence(batch!.id, i))">解析证据</button></summary><p v-if="file.lifecycleStatus === 'deleted'" class="muted">原文件已按清理策略删除；SHA-256：{{ file.sha256 }}</p><p v-else-if="batch.payload.fileReports?.[i]?.retentionUntil" class="warning">解析失败，原文件保留至 {{ batch.payload.fileReports?.[i]?.retentionUntil }}。</p><p v-if="batchFileHint(i)" :class="{ warning: ['解析失败', '未完成', '渠道未匹配', '匹配待确认'].includes(batchFileState(i)) }">{{ batchFileHint(i) }}</p></details></div></details>
+                <div v-if="showChannelReview" class="batch-result-toolbar"><label>搜索渠道<input v-model="batchResultQuery" placeholder="物流商或渠道名称"></label><label>物流商<select v-model="batchResultProvider"><option value="all">全部物流商</option><option v-for="provider in batchProviders" :key="provider" :value="provider">{{ provider }}</option></select></label></div>
+                <div v-if="showChannelReview" class="scroll"><table class="batch-results-table"><thead><tr><th>渠道</th><th>本次变化</th><th>审核结论</th><th>操作</th></tr></thead><tbody><tr v-for="(r, i) in visibleBatchResults" :key="`${r.versionId || r.channelId || r.channelName}-${i}`" :class="{ 'row-has-issue': batchResultHasIssues(r) }"><td><b>{{ r.channelName }} <ChannelCoverageBadge :name="r.channelName" /></b><small>{{ r.providerName }} · {{ r.priceRows !== undefined ? `${r.priceRows} 条价格` : r.versionId ? '已生成价格版本' : '未生成价格版本' }}</small></td><td><b class="comparison-explanation">{{ batchComparisonSummary(r) }}</b><div v-if="r.summary" class="inline-change-summary"><span v-for="key in changeKeys" :key="key" :class="`change-${key}`">{{ diffLabel[key] }} {{ changeCount(r.summary, key) }}</span></div></td><td><strong class="review-status" :class="currentBatchResultStatus(r)">{{ batchReviewStatusLabels[currentBatchResultStatus(r)] }}</strong><small :class="{ warning: batchResultHasIssues(r) }">{{ r.message || batchResultReadiness(r) }}</small></td><td><button v-if="r.versionId" class="row-action" :disabled="busy" @click="openVersion(r.versionId)">{{ batchResultHasIssues(r) ? '修正问题' : '核对价格' }} →</button><details v-else open><summary>查看失败原因</summary><p>{{ r.message || '该渠道没有生成价格版本' }}</p><p v-for="(issue, j) in r.issues || []" :key="j">第 {{ issue.row || '—' }} 行 · {{ issue.field }}：{{ issue.message }}</p></details></td></tr><tr v-if="!visibleBatchResults.length"><td colspan="4" class="empty">{{ batch.status === 'completed' && !batchResultCounts.total ? '本批没有生成渠道价格草稿，请查看上方文件提示及过滤原因。' : '当前筛选条件没有渠道结果。' }}</td></tr></tbody></table></div>
+                <LogisticsPager v-if="showChannelReview" class="batch-result-pager" :page="batchResultPage" :size="batchResultPageSize" :total="filteredBatchResults.length" :total-pages="batchResultTotalPages" :loading="busy" :size-options="batchResultPageSizes" aria-label="导入批次渠道结果分页" @page-change="changeBatchResultPage" @size-change="changeBatchResultSize" />
+                <details class="batch-source-files" :open="batchFilesNeedingAttention > 0">
+                  <summary>原始文件与解析证据（{{ batch.payload.files.length }}）</summary>
+                  <div class="batch-file-list">
+                    <details v-for="(file, i) in batch.payload.files" :key="i" :open="batchFileWarning(i)">
+                      <summary>
+                        <span>{{ file.originalName || file.name }}</span><b :class="{ warning: batchFileWarning(i) }">{{ batchFileState(i) }}</b>
+                        <button :disabled="busy || !importSourceAvailable(file, batch.payload.fileReports?.[i])" @click.stop="run(() => service.original(batch!.id, i))">{{ file.lifecycleStatus === 'deleted' ? '原文件已删除' : '下载原文件' }}</button>
+                        <button v-if="batch.payload.fileReports?.[i]?.sourceEvidence" :disabled="busy" @click.stop="run(() => service.evidence(batch!.id, i))">解析证据</button>
+                      </summary>
+                      <p v-if="!importSourceAvailable(file, batch.payload.fileReports?.[i])" class="muted">原文件已清理或过期。<template v-if="file.sha256">SHA-256：{{ file.sha256 }}</template></p>
+                      <p v-else-if="batch.payload.fileReports?.[i]?.retentionUntil || file.retentionUntil" class="warning">原文件保留至 {{ formatLogisticsDateTime(batch.payload.fileReports?.[i]?.retentionUntil || file.retentionUntil) }}（北京时间）。</p>
+                      <p v-if="batchFileHint(i)" :class="{ warning: batchFileWarning(i) }">{{ batchFileHint(i) }}</p>
+                    </details>
+                  </div>
+                </details>
               </section>
 
 
             </div>
 
-            <div class="batch-release-note"><span>已有渠道发布后自动切换新价格；新增渠道进入财务设置列表，默认不勾选。</span><button v-if="(['failed', 'interrupted'].includes(batch.status) || batch.payload.fileReports?.some(file => file.status === 'failed')) && !archived" :disabled="busy" @click="run(async () => { batch = await service.retry(batch!.id); schedulePoll() })">重试失败 / 超时文件</button></div>
+            <div v-if="showChannelReview" class="batch-release-note"><span>已有渠道发布后自动切换新价格，新增渠道进入财务设置列表，默认不勾选。</span></div>
             <div v-if="readyPublishResult" class="publish-result"><b>发布结果：成功 {{ readyPublishResult.publishedCount }} · 跳过 {{ readyPublishResult.skippedCount }} · 失败 {{ readyPublishResult.failedCount }}</b><p v-for="item in readyPublishResult.skipped" :key="item.versionId">跳过 {{ item.channelName }}：{{ item.reason }}</p><p v-for="item in readyPublishResult.failed" :key="item.versionId">失败 {{ item.channelName }}：{{ item.reason }}</p></div>
-            <footer class="review-publish-bar"><LogisticsPublishStatus v-if="publishScope === 'batch'" :phase="publishPhase" :detail="publishDetail" :elapsed="publishElapsed" :completed="publishCompleted" :total="publishTotal" :summary="publishSummary" /><div><b>{{ batchResultCounts.blocked || batchFilesNeedingAttention ? `${batchResultCounts.blocked} 个渠道待处理，${batchFilesNeedingAttention} 个文件需处理` : !batchResultCounts.total ? '本批未生成价格草稿、未更新运费' : importCoverage?.partial ? '本批为局部更新' : '本批渠道检查通过' }}</b><small>请核对本批变化和未更新渠道；发布仅影响本批所选渠道。</small></div><label>审核备注<input v-model="readyPublishNote" :disabled="busy" maxlength="500" placeholder="填写价格来源和审核结论"></label><label v-if="readyBatchNeedsRemoval || readyBatchNeedsRisk" class="check"><input v-model="readyPublishConfirmed" :disabled="busy" type="checkbox">已确认物流变化内容</label><button class="primary publish-all" :disabled="busy || !importCoverage || (importCoverage.partial && !partialUpdateConfirmed) || !readyBatchResults.length || !readyPublishNote.trim() || ((readyBatchNeedsRemoval || readyBatchNeedsRisk) && !readyPublishConfirmed)" @click="publishReadyBatch">{{ publishScope === 'batch' && publishPhase === 'publishing' ? `发布中 ${publishCompleted}/${publishTotal}…` : publishScope === 'batch' && publishPhase === 'refreshing' ? '正在更新列表…' : `一键发布 ${readyBatchResults.length} 个可用渠道` }}</button></footer>
+            <footer v-if="showChannelReview" class="review-publish-bar"><LogisticsPublishStatus v-if="publishScope === 'batch'" :phase="publishPhase" :detail="publishDetail" :elapsed="publishElapsed" :completed="publishCompleted" :total="publishTotal" :summary="publishSummary" /><div><b>{{ batchResultCounts.blocked || batchFilesNeedingAttention ? `${batchResultCounts.blocked} 个渠道待处理，${batchFilesNeedingAttention} 个文件需处理` : !batchResultCounts.total ? '本批未生成价格草稿、未更新运费' : importCoverage?.partial ? '本批为局部更新' : '本批渠道检查通过' }}</b><small>请核对本批变化和未更新渠道；发布仅影响本批所选渠道。</small></div><label>审核备注<input v-model="readyPublishNote" :disabled="busy" maxlength="500" placeholder="填写价格来源和审核结论"></label><label v-if="readyBatchNeedsRemoval || readyBatchNeedsRisk" class="check"><input v-model="readyPublishConfirmed" :disabled="busy" type="checkbox">已确认物流变化内容</label><button class="primary publish-all" :disabled="busy || !importCoverage || (importCoverage.partial && !partialUpdateConfirmed) || !readyBatchResults.length || !readyPublishNote.trim() || ((readyBatchNeedsRemoval || readyBatchNeedsRisk) && !readyPublishConfirmed)" @click="publishReadyBatch">{{ publishScope === 'batch' && publishPhase === 'publishing' ? `发布中 ${publishCompleted}/${publishTotal}…` : publishScope === 'batch' && publishPhase === 'refreshing' ? '正在更新列表…' : `一键发布 ${readyBatchResults.length} 个可用渠道` }}</button></footer>
           </div>
         </template>
 
@@ -643,7 +719,7 @@ onUnmounted(() => { disposed = true; clearTimeout(pollTimer); cancelActiveUpload
               <aside class="provider-list"><div class="provider-sort-hint"><span>物流商列表</span><small>正式渠道数据仓库</small></div><div class="provider-list-scroll"><template v-if="workspaceLoading"><div v-for="index in 6" :key="`provider-skeleton-${index}`" class="provider-list-skeleton" aria-hidden="true"><i /><span><b /><small /></span><em /></div></template><template v-else><button v-for="provider in filteredProviders" :key="provider.id" :class="{ active: selectedProvider?.id === provider.id }" @click="selectedProviderId = provider.id"><u>⋮⋮</u><i>{{ provider.name.slice(0, 1) }}</i><span><b>{{ provider.name }}</b><small>{{ provider.code || provider.id.slice(0, 8) }}</small></span><em>{{ providerChannelCount(provider) }}个渠道</em><strong>›</strong></button><div v-if="!filteredProviders.length" class="provider-empty">没有匹配的物流商</div></template></div><footer>{{ workspaceLoading ? '正在加载物流商…' : `共 ${workspace?.providers.length || 0} 家物流商` }}</footer></aside>
               <section v-if="selectedProvider || files.length || uploadStatusVisible" class="provider-detail"><header v-if="selectedProvider"><div class="provider-icon">{{ selectedProvider.name.slice(0, 1) }}</div><div><h3>{{ selectedProvider.name }} <span>{{ selectedProviderChannels.length }}个渠道</span></h3><small>物流商编码 {{ selectedProvider.code || '自动生成' }} · 渠道、价格和审核的统一入口</small></div><div class="provider-detail-actions"><button class="upload" :disabled="busy || archived" @click="beginUpload('provider')">单物流商更新导入</button></div></header>
                 <div class="provider-detail-body"><h4>渠道价格与版本</h4><div class="provider-template-table version-table"><div class="template-table-head"><span>渠道名称</span><span>当前正式版本</span><span>数据规模</span><span>调价状态</span><span>最近发布（北京时间）</span><span>操作</span></div><div v-for="channel in visibleProviderChannels" :key="channel.id" class="template-table-row"><b>{{ channel.name }} <ChannelCoverageBadge :name="channel.name" /><small>{{ channel.code }} · {{ channel.logisticsAttribute || channel.type || '物流属性待确认' }}</small></b><div><strong>{{ currentVersionFor(channel) ? `V${currentVersionFor(channel)!.versionNumber}` : '尚未发布' }}</strong><small>{{ visibleVersionFor(channel)?.fileName || '等待首个价格文件' }}</small></div><div>{{ channelCountryCount(channel) }}国 / {{ visibleVersionFor(channel)?.rowCount || 0 }}价格段</div><span class="adjustment-status" :class="channelAdjustmentStatus(channel)">{{ channelAdjustmentLabel(channel) }}</span><time>{{ formatLogisticsDateTime(currentVersionFor(channel)?.publishedAt) }}</time><div class="template-actions"><button :disabled="busy || archived" @click="beginUpload('provider')">{{ currentVersionFor(channel) ? '更新价格' : '上传价格' }}</button><button v-if="draftVersionFor(channel)" class="move-template" :disabled="busy" @click="openVersion(draftVersionFor(channel)!.id)">审核发布</button><button @click="openChannelHistory(channel.id)">版本历史</button><LogisticsChannelStatus :channel="channel" :disabled="busy || archived || workspaceLoading" @changed="channelStatusUpdated" @refresh="refreshChannelStatus" @pending="busy = $event" /></div></div><div v-if="!selectedProviderChannels.length" class="template-table-empty">当前物流商尚未生成渠道</div></div><nav v-if="providerChannelPagination.total > LOGISTICS_PROVIDER_CHANNEL_PAGE_SIZE" class="provider-channel-pager" aria-label="物流商渠道分页"><span>第 {{ providerChannelPagination.from }}–{{ providerChannelPagination.to }} 条 / 共 {{ providerChannelPagination.total }} 条</span><div><button :disabled="providerChannelPagination.page === 0" @click="changeProviderChannelPage(providerChannelPagination.page - 1)">上一页</button><b>{{ providerChannelPagination.page + 1 }} / {{ providerChannelPagination.totalPages }} 页</b><button :disabled="providerChannelPagination.page + 1 >= providerChannelPagination.totalPages" @click="changeProviderChannelPage(providerChannelPagination.page + 1)">下一页</button></div></nav>
-                  <div v-if="files.length || uploadStatusVisible" class="inline-upload-panel" @dragover.prevent @drop.prevent="handleFileDrop"><div class="inline-upload-head"><div><b>{{ importTarget }}</b><small>支持断点续传；单文件不超过100MB，批次不超过500MB；中断后7天内重新选择同一批原文件即可续传</small></div><button :disabled="busy" @click="beginUpload(uploadScope)">重新选择</button><button class="primary" :disabled="busy || !files.length || Boolean(uploadValidation)" @click="upload">{{ uploadInFlight ? `${uploadProgress.percent}%` : `上传并解析 ${files.length} 份文件` }}</button></div><p v-if="uploadValidation" class="notice error">{{ uploadValidation }}</p><div v-if="displayedUploadFiles.length" class="upload-file-list"><span v-for="file in displayedUploadFiles" :key="`${file.name}-${file.size}`"><b>{{ file.name }}</b><small>{{ formatTransferBytes(file.size) }}</small></span></div><div v-if="uploadStatusVisible" class="logistics-upload-status" role="status"><div class="upload-status-heading"><b>{{ uploadStatusText }}</b><strong>{{ uploadStatusPercent }}%</strong></div><progress :value="uploadStatusPercent" max="100" /><p v-if="uploadInFlight" class="muted">已上传 {{ formatTransferBytes(uploadProgress.loaded) }} / {{ formatTransferBytes(uploadProgress.total) }}<template v-if="uploadProgress.bytesPerSecond"> · {{ formatTransferBytes(uploadProgress.bytesPerSecond) }}/s</template></p><p v-else-if="activeUploadBatch" class="muted">批次 {{ activeUploadBatch.id }} · {{ activeUploadBatch.payload.processedFiles || 0 }}/{{ activeUploadBatch.payload.totalFiles || activeUploadBatch.payload.files.length }} 个文件已解析</p><button v-if="uploadInFlight" type="button" @click="cancelUpload">暂停上传</button></div><label class="check"><input v-model="replaceDrafts" type="checkbox">新价格替代同渠道未发布草稿，旧稿保留在历史中；正式价格审核后更新</label></div>
+                  <div v-if="files.length || uploadStatusVisible" class="inline-upload-panel" @dragover.prevent @drop.prevent="handleFileDrop"><div class="inline-upload-head"><div><b>{{ importTarget }}</b><small>支持断点续传；单文件不超过100MB，批次不超过500MB；中断后7天内重新选择同一批原文件即可续传</small></div><button :disabled="busy" @click="beginUpload(uploadScope)">重新选择</button><button class="primary" :disabled="busy || !files.length || Boolean(uploadValidation)" @click="upload">{{ uploadInFlight ? `${uploadProgress.percent}%` : `上传并解析 ${files.length} 份文件` }}</button></div><p v-if="uploadValidation" class="notice error">{{ uploadValidation }}</p><div v-if="displayedUploadFiles.length" class="upload-file-list"><span v-for="file in displayedUploadFiles" :key="`${file.name}-${file.size}`"><b>{{ file.name }}</b><small>{{ formatTransferBytes(file.size) }}</small></span></div><div v-if="uploadStatusVisible" class="logistics-upload-status" role="status"><div class="upload-status-heading"><b>{{ uploadStatusText }}</b><strong>{{ uploadStatusPercent }}%</strong></div><progress :value="uploadStatusPercent" max="100" /><p v-if="uploadInFlight" class="muted">已上传 {{ formatTransferBytes(uploadProgress.loaded) }} / {{ formatTransferBytes(uploadProgress.total) }}<template v-if="uploadProgress.bytesPerSecond"> · {{ formatTransferBytes(uploadProgress.bytesPerSecond) }}/s</template></p><p v-else-if="activeUploadBatch" class="muted">批次 {{ activeUploadBatch.id }} · {{ activeUploadBatch.payload.processedFiles || 0 }}/{{ activeUploadBatch.payload.totalFiles || activeUploadBatch.payload.files.length }} 个文件已处理</p><button v-if="uploadInFlight" type="button" @click="cancelUpload">暂停上传</button></div><label class="check"><input v-model="replaceDrafts" type="checkbox">新价格替代同渠道未发布草稿，旧稿保留在历史中；正式价格审核后更新</label></div>
                 </div>
               </section>
               <section v-else-if="workspaceLoading" class="provider-detail provider-detail-skeleton" aria-hidden="true"><header><span class="provider-icon" /><div><i /><i /></div></header><div class="provider-detail-body"><i v-for="index in 6" :key="index" /></div></section>
@@ -693,6 +769,22 @@ onUnmounted(() => { disposed = true; clearTimeout(pollTimer); cancelActiveUpload
 </template>
 
 <style scoped>
+.import-problems{margin:16px 20px;padding:14px 18px;color:#86281d;border:1px solid #f3beb3;border-radius:8px;background:#fff6f3;line-height:1.6;overflow-wrap:anywhere}
+.problem-heading{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px}
+.problem-heading h3{margin:0;font-size:16px}
+.problem-heading span{flex:1 1 280px}
+.problem-heading .retry-import{color:#fff;border-color:#a83422;background:#a83422}
+.problem-list{max-height:18rem;overflow:auto;margin-top:8px}
+.problem-list article{border-top:1px solid #efcfc8;padding-top:8px}
+.problem-list article+article{margin-top:8px}
+.problem-list article>b{display:inline-block;margin-left:10px;font-size:12px}
+.problem-list p{margin:3px 0}
+.problem-list .problem-action{color:#434e59}
+.review-steps .attention,.batch-file-list summary>b.warning{color:#b23522}
+.review-title>div{min-width:0}
+.batch-channel-matches{max-height:18rem;overflow:auto;margin:12px 20px;overflow-wrap:anywhere}
+.batch-file-list{overflow-wrap:anywhere}
+@media(max-width:760px){.batch-file-list summary{flex-wrap:wrap}.batch-file-list summary>span{flex-basis:100%}.import-problems{margin:10px;padding:12px}}
 .channel-export-actions{display:flex;align-items:center;justify-content:flex-end;gap:12px;flex-wrap:wrap}
 .batch-status-overview{padding:20px 24px 14px;border-bottom:1px solid #e5eaee;background:#fff}
 .batch-status-tabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}

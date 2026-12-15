@@ -29,7 +29,7 @@ public final class LogisticsParserMain {
                     snapshot=(tools.jackson.databind.node.ObjectNode)mapper.readTree(json);
                 }
                 byte[] bytes=input.readNBytes((int)LogisticsSourceParser.MAX_FILE_BYTES+1);
-                var result=parser.parse(bytes,name,new CompanyChannelScope(snapshot));
+                var result=parser.parseForReview(bytes,name,new CompanyChannelScope(snapshot));
                 exchange.getResponseHeaders().set("Content-Type","application/json");
                 exchange.sendResponseHeaders(200,0);mapper.writeValue(exchange.getResponseBody(),result);
             } catch(Exception error) {
