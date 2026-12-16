@@ -1,14 +1,14 @@
 {
-  "version": "quotation-2026.12.15-04-shimo-paste",
-  "publishedOn": "2026-12-15",
+  "version": "quotation-2026.12.16-01-login-network",
+  "publishedOn": "2026-12-16",
   "policy": "optional",
   "requiredEpoch": "notice-v1",
-  "title": "采购资料支持石墨整行粘贴",
+  "title": "登录时自动检测连接，支持查看故障记录",
   "features": [
     {
-      "title": "只填了 SKU、类别和 1688 链接也能整行粘贴",
-      "description": "从石墨新版采购表复制完整行，无需表头。系统会从商品标题的超链接提取 1688 网址。已有 SKU 的空白字段保留原值，请在预览中核对类别和货源链接。",
-      "location": "采购资料维护 · 统一粘贴资料（五档）和粘贴新增"
+      "title": "网络恢复后可继续登录",
+      "description": "登录页会自动检查连接。若登录响应中断，系统会尝试核对当前账号的登录状态，不会自动重发密码。遇到异常可展开本机登录故障记录，复制后提供给管理员。",
+      "location": "登录页 · 重新检测和本机登录故障记录"
     }
   ]
 }

@@ -1,6 +1,8 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { prepareLoginCsrf } from '@/services/http'
+import { clearLoginIncidents, describeIncident, loginIncidents, recordLoginFailure, type LoginFailure } from '@/services/loginDiagnostics'
 import { defaultHomeForRole, login } from '@/data/authStore'
 
 const router = useRouter()
@@ -9,14 +11,118 @@ const password = ref('')
 const passwordVisible = ref(false)
 const error = ref('')
 const loading = ref(false)
+const checking = ref(false)
+const connection = ref('正在检测登录服务…')
+const warning = ref(false)
+const copyHint = ref('')
+let checkId = 0
+let timer: number | undefined
+let retries = 0
+let disposed = false
+let uncertain = false
+
+function stopChecks() {
+  checkId++
+  checking.value = false
+  window.clearTimeout(timer)
+}
+function offline() {
+  stopChecks()
+  if (connection.value !== '浏览器已离线，联网后自动检测') recordLoginFailure('prepare', null, Date.now())
+  warning.value = true
+  connection.value = '浏览器已离线，联网后自动检测'
+}
+function unavailable(failure: LoginFailure) {
+  warning.value = true
+  connection.value = failure.reason === 'timeout' ? '登录服务响应超时'
+    : failure.reason === 'network' ? '无法连接登录服务，请检查网络'
+    : failure.reason === 'limited' ? '检测过于频繁，请稍后重试'
+    : '登录服务暂时异常，请稍后重试'
+  if (['limited', 'denied'].includes(failure.reason)) return
+  const delay = [5, 15, 30][retries++]
+  if (delay) {
+    connection.value += '，' + delay + ' 秒后复查'
+    timer = window.setTimeout(check, delay * 1000)
+  }
+}
+async function check() {
+  if (disposed || loading.value) return
+  stopChecks()
+  if (!navigator.onLine) { offline(); return }
+  const id = checkId
+  checking.value = true
+  connection.value = '正在检测登录服务…'
+  const failure = await prepareLoginCsrf(true)
+  if (id !== checkId) return
+  checking.value = false
+  if (failure) { unavailable(failure); return }
+  connection.value = warning.value ? '检测通过，请点击登录' : '登录服务连接正常'
+  if (uncertain) error.value = '上次登录结果未确认，系统没有自动重发密码。'
+  warning.value = false
+  retries = 0
+}
+function recheck() { retries = 0; void check() }
+function onVisible() {
+  if (document.visibilityState === 'visible' && warning.value && !checking.value) void check()
+}
+onMounted(() => {
+  window.addEventListener('offline', offline)
+  window.addEventListener('online', recheck)
+  document.addEventListener('visibilitychange', onVisible)
+  void check()
+})
+onUnmounted(() => {
+  disposed = true
+  stopChecks()
+  window.removeEventListener('offline', offline)
+  window.removeEventListener('online', recheck)
+  document.removeEventListener('visibilitychange', onVisible)
+})
+async function copyDiagnostics() {
+  try {
+    await navigator.clipboard.writeText(loginIncidents.value.map(describeIncident).join('\n'))
+    copyHint.value = '已复制'
+  } catch { copyHint.value = '请选中记录手动复制' }
+}
 
 async function submit() {
+  if (loading.value) return
   error.value = ''
   if (!account.value.trim() || !password.value) { error.value = '请输入账号和密码'; return }
+  if (!navigator.onLine) { offline(); return }
+  stopChecks()
+  uncertain = false
   loading.value = true
-  const result = await login(account.value, password.value)
-  if (!result.ok) { error.value = result.message; loading.value = false; return }
-  await router.replace(result.user.mustChangePassword ? '/change-password' : defaultHomeForRole(result.user.role))
+  connection.value = '正在连接登录服务…'
+  let probe = false
+  try {
+    const result = await login(account.value, password.value)
+    if (disposed) return
+    if (!result.ok) {
+      const failure = result.failure
+      uncertain = !!failure?.uncertain
+      if (!navigator.onLine) offline()
+      else if (failure?.stage === 'prepare') { unavailable(failure); return }
+      else {
+        warning.value = !!failure
+        connection.value = failure ? '登录未完成' : '登录服务连接正常'
+        probe = !!failure && (failure.uncertain || failure.status === 403)
+      }
+      error.value = result.message
+      return
+    }
+    password.value = ''
+    const started = Date.now()
+    try { await router.replace(result.user.mustChangePassword ? '/change-password' : defaultHomeForRole(result.user.role)) }
+    catch (cause) {
+      recordLoginFailure('page', cause, started)
+      error.value = '登录已成功，工作区加载失败，请恢复网络后重新打开页面。'
+      connection.value = '已登录'
+    }
+  } finally {
+    loading.value = false
+    if (probe) recheck()
+  }
 }
 </script>
 
@@ -41,10 +147,22 @@ async function submit() {
     <section class="login-form-panel">
       <form class="login-card" @submit.prevent="submit">
         <header><p>欢迎登录</p><h2>米莱诺报价系统</h2><span>使用管理员分配的账号和密码登录</span></header>
-        <label><span>登录账号</span><div><i aria-hidden="true">⌁</i><input v-model.trim="account" autocomplete="username" placeholder="请输入账号" @input="error=''" /></div></label>
-        <label><span>登录密码</span><div><i aria-hidden="true">◆</i><input v-model="password" :type="passwordVisible?'text':'password'" autocomplete="current-password" placeholder="请输入密码" @input="error=''" /><button type="button" @click="passwordVisible=!passwordVisible">{{ passwordVisible?'隐藏':'显示' }}</button></div></label>
+        <div class="connection" :class="{ warning }">
+          <span role="status">{{ connection }}</span>
+          <button type="button" :disabled="checking || loading" @click="recheck">重新检测</button>
+        </div>
+        <label><span>登录账号</span><div><i aria-hidden="true">⌁</i><input v-model.trim="account" :readonly="loading" autocomplete="username" placeholder="请输入账号" @input="error=''" /></div></label>
+        <label><span>登录密码</span><div><i aria-hidden="true">◆</i><input v-model="password" :readonly="loading" :type="passwordVisible?'text':'password'" autocomplete="current-password" placeholder="请输入密码" @input="error=''" /><button type="button" @click="passwordVisible=!passwordVisible">{{ passwordVisible?'隐藏':'显示' }}</button></div></label>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <button class="submit" type="submit" :disabled="loading"><span>{{ loading?'正在登录…':'登录系统' }}</span><i aria-hidden="true">→</i></button>
+        <details v-if="loginIncidents.length" class="diagnostics" @toggle="copyHint=''">
+          <summary>本机登录故障记录（{{ loginIncidents.length }}）</summary>
+          <p>北京时间，最近 7 天最多 20 条。仅存于本浏览器，不含账号和密码。</p>
+          <ol><li v-for="(item,index) in loginIncidents" :key="index">{{ describeIncident(item) }}</li></ol>
+          <button type="button" @click="copyDiagnostics">复制记录</button>
+          <button type="button" @click="clearLoginIncidents">清空</button>
+          <span role="status">{{ copyHint }}</span>
+        </details>
         <aside><i aria-hidden="true">i</i><span><b>企业账号安全</b><small>请使用管理员分配的独立报价系统账号</small><small>首次登录后请立即修改临时密码</small></span></aside>
         <footer>报价系统独立服务器认证 · 会话与培训系统完全隔离</footer>
       </form>
@@ -71,4 +189,16 @@ async function submit() {
 .login-card label>div{border-color:rgba(255,255,255,.32);background:rgba(1,13,27,.025);box-shadow:inset 0 1px 0 rgba(255,255,255,.05);backdrop-filter:blur(1px)}
 .login-card label>div:focus-within{background:rgba(1,13,27,.07)}
 .login-card aside{background:rgba(3,17,31,.025);backdrop-filter:blur(1px)}
+.connection,.diagnostics{font-size:12px;line-height:1.6;color:#d5e5f2}
+.connection{display:flex;align-items:center;justify-content:space-between;gap:10px;color:#93eaca}
+.connection.warning{color:#ffd28d}
+.connection span:before{content:"";display:inline-block;width:6px;height:6px;margin:0 7px 2px 0;background:currentColor;border-radius:50%}
+.connection button,.diagnostics button{color:#ffbf66;background:none;border:0;padding:4px 0;font:inherit;cursor:pointer;white-space:nowrap}
+.connection button:disabled{opacity:.55;cursor:wait}
+.diagnostics{margin-top:14px}
+.diagnostics summary{cursor:pointer}
+.diagnostics button{margin-right:14px}
+.diagnostics ol{max-height:130px;overflow:auto;margin:6px 0;padding:0 10px;list-style:none;background:#031427bd;border-radius:8px}
+.diagnostics li{padding:6px 0;border-bottom:1px solid #ffffff26;user-select:text}
+.error{font-size:12px;line-height:1.6}
 </style>

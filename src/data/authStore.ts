@@ -1,5 +1,6 @@
 import { computed, reactive } from 'vue'
 import { api, request, resetCsrf, setRequestAccount } from '@/services/http'
+import { LoginFailure, recordLoginFailure } from '@/services/loginDiagnostics'
 import { clearPublishedLogisticsCache } from '@/data/publishedLogisticsRepository'
 import { clearFinanceSettingsCache } from '@/services/financeSettings'
 import { clearLogisticsPriceSessions } from '@/data/logisticsPriceSession'
@@ -39,8 +40,12 @@ export async function initializeAuth(force = false) {
   if (authState.initialized && !force) return
   if (initialization && !force) return initialization
   initialization = (async () => {
-    try { applySession(await api.get<SessionUser>('/auth/me')) }
-    catch { clearLogisticsPriceSessions(); setRequestAccount(''); authState.current = null; authState.permissions = [] }
+    const started = Date.now()
+    try { applySession(await api.get<SessionUser>('/auth/me', { signal: AbortSignal.timeout(6000), cache: 'no-store' })) }
+    catch (error) {
+      if (!(error && typeof error === 'object' && 'status' in error && error.status === 401)) recordLoginFailure('session', error, started)
+      clearLogisticsPriceSessions(); setRequestAccount(''); authState.current = null; authState.permissions = []
+    }
     finally { authState.initialized = true; initialization = null }
   })()
   return initialization
@@ -56,18 +61,34 @@ export function validatePassword(password: string) {
   return ''
 }
 
+function completeLogin(session: SessionUser) {
+  clearFinanceSettingsCache()
+  clearLogisticsPriceSessions()
+  applySession(session)
+  authState.initialized = true
+  return { ok: true as const, user: currentAuthUser.value }
+}
+
 export async function login(account: string, password: string) {
+  const expected = account.trim().toUpperCase()
   try {
-    const session = await api.post<SessionUser>('/auth/login', { account: account.trim().toUpperCase(), password })
-    // Invalidate prior settings even when logging in again without a logout.
-    // The destination workspace must verify fresh settings before calculating.
-    clearFinanceSettingsCache()
-    clearLogisticsPriceSessions()
-    applySession(session)
-    authState.initialized = true
-    return { ok: true as const, user: currentAuthUser.value }
+    const session = await api.post<SessionUser>('/auth/login', { account: expected, password })
+    return completeLogin(session)
+  } catch (error) {
+    if (error instanceof LoginFailure) {
+      if (error.uncertain && globalThis.navigator?.onLine !== false) {
+        // The server may have set the session cookie before the response was interrupted.
+        const started = Date.now()
+        try {
+          const session = await api.get<SessionUser>('/auth/me', { signal: AbortSignal.timeout(4000), cache: 'no-store' })
+          if (session.account === expected) return completeLogin(session)
+          return { ok: false as const, message: '浏览器已登录其他账号，请先确认账号并退出其他会话。' }
+        } catch (cause) { recordLoginFailure('verify', cause, started) }
+      }
+      return { ok: false as const, message: error.message, failure: error }
+    }
+    return { ok: false as const, message: error instanceof Error ? error.message : '登录失败' }
   }
-  catch (error) { return { ok: false as const, message: error instanceof Error ? error.message : '登录失败' } }
 }
 export async function logout() { try { await api.post('/auth/logout') } finally { clearLogisticsPriceSessions(); clearFinanceSettingsCache(); await clearPublishedLogisticsCache(); authState.current = null; authState.permissions = []; setRequestAccount(''); resetCsrf() } }
 export function hasPermission(permission: PermissionKey) { return isAuthenticated.value && authState.permissions.includes(permission) }

@@ -1,4 +1,5 @@
 import { appUpdate, isReadOnlyRequest, requiresCurrentClient } from './appUpdate'
+import { recordLoginFailure, type LoginFailure } from './loginDiagnostics'
 
 export interface ApiEnvelope<T> {
   requestId: string
@@ -15,6 +16,8 @@ export class ApiError extends Error {
 
 const API_BASE = String(import.meta.env.VITE_API_BASE_URL || '/api/v1').replace(/\/$/, '')
 let csrf: { headerName: string; token: string } | null = null
+let loginPreparation: Promise<LoginFailure | undefined> | undefined
+let csrfGeneration = 0
 let expectedAccount = ''
 let accountChanged = false
 export function setRequestAccount(account: string) { expectedAccount = account.trim().toUpperCase(); accountChanged = false }
@@ -45,15 +48,36 @@ async function parseEnvelope<T>(response: Response): Promise<ApiEnvelope<T>> {
 
 async function ensureCsrf(signal?: AbortSignal | null) {
   if (csrf) return csrf
-  const response = await fetch(`${API_BASE}/auth/csrf`, { credentials: 'include', headers: { Accept: 'application/json' }, signal: signal || AbortSignal.timeout(20_000) })
-  csrf = (await parseEnvelope<{ headerName: string; token: string }>(response)).data
-  return csrf
+  const generation = csrfGeneration
+  const response = await fetch(`${API_BASE}/auth/csrf`, { credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' }, signal: signal || AbortSignal.timeout(20_000) })
+  const token = (await parseEnvelope<{ headerName: string; token: string }>(response)).data
+  if (generation !== csrfGeneration) throw new DOMException('Session changed', 'AbortError')
+  if (typeof token?.headerName !== 'string' || !token.headerName || typeof token.token !== 'string' || !token.token) {
+    throw new ApiError('登录校验信息无效', response.status, 'INVALID_RESPONSE', 'unknown')
+  }
+  csrf = token
+  return token
+}
+
+// Only prepare the CSRF token. Never send credentials before an explicit submit.
+export function prepareLoginCsrf(refresh = false): Promise<LoginFailure | undefined> {
+  if (loginPreparation) return loginPreparation
+  if (refresh) csrf = null
+  if (csrf) return Promise.resolve(undefined)
+  const started = Date.now()
+  const pending = ensureCsrf(AbortSignal.timeout(4000))
+    .then(() => undefined, error => recordLoginFailure('prepare', error, started))
+    .finally(() => { if (loginPreparation === pending) loginPreparation = undefined })
+  loginPreparation = pending
+  return pending
 }
 
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const account = expectedAccount
   guardAccount(path, account)
   const method = String(init.method || 'GET').toUpperCase()
+  const isLogin = path === '/auth/login' && method === 'POST'
+  let loginStarted = 0
   const needsCurrentClient = requiresCurrentClient(path, method)
   // Bound every network stage that can hold quotation initialization/submission open.
   // Import/export requests have separate, deliberately longer deadlines.
@@ -76,6 +100,16 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   try {
     if (needsCurrentClient) appUpdate.assertCurrent()
     if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
+      if (isLogin) {
+        const generation = csrfGeneration
+        let failure = await prepareLoginCsrf()
+        // Only the credential-free GET may be retried, once, on a transient failure.
+        if (failure && generation === csrfGeneration && ['network', 'timeout'].includes(failure.reason)) {
+          failure = await prepareLoginCsrf()
+        }
+        if (failure) throw failure
+        if (generation !== csrfGeneration) throw new DOMException('Session changed', 'AbortError')
+      }
       const token = await ensureCsrf(signal)
       headers.set(token.headerName, token.token)
     }
@@ -83,11 +117,17 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
     if (needsCurrentClient) await appUpdate.ensureCurrent(signal)
     guardAccount(path, account)
     signal?.throwIfAborted()
-    const response = await fetch(`${API_BASE}${path}`, { ...init, signal, method, headers, credentials: 'include' })
+    if (isLogin) loginStarted = Date.now()
+    const response = await fetch(`${API_BASE}${path}`, { ...init, signal: signal ?? (isLogin ? AbortSignal.timeout(15_000) : undefined), method, headers, credentials: 'include' })
     const result = await parseEnvelope<T>(response)
+    if (isLogin && !result?.data) throw new ApiError('登录信息无效', response.status, 'INVALID_RESPONSE', 'unknown')
     guardAccount(path, account)
     return result.data
   } catch (error) {
+    if (loginStarted && !(error instanceof ApiError && error.status === 401 && error.code !== 'INVALID_RESPONSE')) {
+      if (csrf && error instanceof ApiError && error.status === 403) resetCsrf()
+      throw recordLoginFailure('submit', error, loginStarted)
+    }
     if (deadline?.signal.aborted && !init.signal?.aborted) {
       const message = purchaseMutation ? '请求超时，保存结果尚未确认，当前输入已保留。请先重新查询采购资料，核对后再重试。'
         : method === 'GET' ? '报价资料读取超时，请检查网络后重试，当前输入已保留。'
@@ -152,7 +192,7 @@ export const api = {
 }
 
 export function idempotencyKey(prefix = 'web') { return `${prefix}:${crypto.randomUUID()}` }
-export function resetCsrf() { csrf = null }
+export function resetCsrf() { csrfGeneration++; csrf = null; loginPreparation = undefined }
 
 export interface PreparedDownload { url: string; filename: string }
 
