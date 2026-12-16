@@ -21,7 +21,7 @@ import javax.xml.parsers.DocumentBuilderFactory;
 /** Original workbooks are evidence, never executable instructions. No macros/evaluator/network. */
 @Service
 public class LogisticsSourceParser {
-    public static final String VERSION="sf-rate-audit-2026.12.15-v40";
+    public static final String VERSION="jitong-za-ddp-2026.12.16-v41";
     private static final Set<String> HUAHAI_CONFIRMED_UNMARKED_COUNTRIES = Set.of(
             "阿根廷", "塞浦路斯", "印度", "印度尼西亚", "墨西哥", "菲律宾", "新加坡", "土耳其", "俄罗斯", "韩国", "泰国");
     private static final String HUAHAI_MARKED_WEIGHT_CLAUSE =
@@ -71,7 +71,9 @@ public class LogisticsSourceParser {
         if(provider.isBlank()&&(filename.contains("安徽邮政")||filename.startsWith("邮政")))provider="邮政";
         boolean cosmeticsOnly=provider.equals("云速递")&&scope.snapshot().path("entries").size()==1
                 &&!scope.unrestricted()&&scope.match(provider,SFYD_COSMETICS,"").accepted();
-        int postalSheets=0,cosmeticsSheets=0;
+        int postalSheets=0,cosmeticsSheets=0,zaSheets=0;
+        boolean zaOnly=!scope.unrestricted() && provider.equals("极通环球") && scope.containsProvider(provider)
+                && scope.snapshot().path("entries").valueStream().allMatch(e->ZA_CHANNELS.contains(e.path("channelName").asText()));
         Map<String,String> sfPostalZones=new TreeMap<>();
         AppException sfPostalError=null, sfPriceError=null;
         ObjectNode sfPriceReport=null, sfPostalReport=null;
@@ -82,6 +84,15 @@ public class LogisticsSourceParser {
                 var sheet=book.next();
                 if(provider.isBlank())provider=scope.unrestricted()?provider(sheet.getSheetName()):scope.providerFromFilename(sheet.getSheetName());
                 var report=sheets.addObject().put("name",sheet.getSheetName()).put("hidden",book.isHidden(sheet));
+                boolean zaSheet=provider.equals("极通环球")&&clean(sheet.getSheetName()).equalsIgnoreCase(ZA_DDP);
+                if(zaOnly&&!zaSheet) {
+                    report.put("status","filtered").put("priceCellsParsed",0).put("message","本次仅解析南非专线(DDP)特货、敏感");continue;
+                }
+                if(zaSheet&&ZA_CHANNELS.stream().noneMatch(name->scope.match("极通环球",name,"").accepted())) {
+                    report.put("status","filtered").put("priceCellsParsed",0).put("message","未选择南非DDP渠道");continue;
+                }
+                if(zaSheet&&(++zaSheets>1||book.isHidden(sheet)))
+                    throw AppException.unprocessable("极通环球南非专线(DDP)表重复或隐藏，请核对原表");
                 if(cosmeticsOnly&&!SFYD_COSMETICS.equals(sheet.getSheetName())) {
                     report.put("status","filtered").put("priceCellsParsed",0).put("message","本次仅导入全球专线化妆品工作表");continue;
                 }
@@ -167,6 +178,10 @@ public class LogisticsSourceParser {
                 var parsed=new LinkedHashMap<String,ObjectNode>();
                 boolean recognized=false;
                 try {
+                if(zaSheet) {
+                    parseJitongZa(source,filename,parsed);
+                    recognized=true;
+                }
                 if(provider.equals("邮政"))recognized=parsePostal9610(source,filename,parsed);
                 if(provider.equals("云速递")&&sheet.getSheetName().equals(SFYD_COSMETICS)) {
                     if(++cosmeticsSheets>1||book.isHidden(sheet))throw AppException.unprocessable("云速递全球专线化妆品工作表重复或隐藏，需核对原表");
@@ -281,6 +296,7 @@ public class LogisticsSourceParser {
             }
         } catch(AppException e){throw e;} catch(Exception e){org.slf4j.LoggerFactory.getLogger(getClass()).warn("Workbook read failed: {}",filename,e);throw AppException.unprocessable("物流文件无法解析："+e.getClass().getSimpleName());}
         if(provider.equals("邮政")&&postalSheets!=1)throw AppException.unprocessable("邮政原表缺少唯一的9610直发工作表");
+        if(zaOnly&&zaSheets!=1)throw AppException.unprocessable("缺少极通环球南非专线(DDP)工作表");
         if(cosmeticsOnly&&cosmeticsSheets!=1)throw AppException.unprocessable("缺少指定的全球专线化妆品工作表");
         if(provider.equals(SunyouSourceRules.PROVIDER))applySunyouReferences(sheets,channels);
         validateRongdingIdentities(sheets,channels);
@@ -1124,6 +1140,8 @@ public class LogisticsSourceParser {
         }
         if(!decision.accepted()) {source.parsedRows.add(row);source.ambiguous|=decision.status().equals("ambiguous");return null;}
         String canonical=decision.entry()==null?name:decision.entry().path("channelName").asText();
+        if(provider.equals("极通环球")&&ZA_CHANNELS.contains(canonical)&&!clean(source.sheet.getSheetName()).equalsIgnoreCase(ZA_DDP))
+            throw AppException.unprocessable("南非DDP渠道仅允许从南非专线(DDP)表更新");
         var target=channel(provider,canonical,channels);CompanyChannelScope.identify(target,decision);
         if(LogisticsProductIdentity.codeConflict(provider,canonical,code))issue(target,row+1,"渠道身份","名称与产品代码指向不同产品，需核对归属","error");
         if(!source.scope.unrestricted()&&!source.scope.match(provider,name,"").accepted()&&LogisticsProductIdentity.nameAttributeConflict(name,canonical))
@@ -1498,6 +1516,109 @@ public class LogisticsSourceParser {
         }
         if(count!=1)issue(target,0,"价格行","TY-E邮宝应有一条西班牙价格行；缺失或重复需复核","error");
         return true;
+    }
+
+    private static final String ZA_DDP="南非专线(DDP)";
+    private static final String ZA_SPECIAL="极通环球-南非专线(DDP)-特货", ZA_SENSITIVE="极通环球-南非专线(DDP)-敏感";
+    private static final Set<String> ZA_CHANNELS=Set.of(ZA_SPECIAL,ZA_SENSITIVE);
+    private static final Pattern ZA_RANGE=Pattern.compile("([0-9]+(?:\\.[0-9]+)?)<W(?:≤|<=)([0-9]+(?:\\.[0-9]+)?)");
+    private static AppException zaInvalid(int row,String reason) {
+        return AppException.unprocessable("极通环球南非专线(DDP) 第"+(row+1)+"行："+reason+"，请核对原表");
+    }
+    // The same product codes occur on unrelated sheets. Bind by qualified directory name only.
+    private void parseJitongZa(Source source,String file,Map<String,ObjectNode> channels) {
+        int header=-1,first=-1,title=-1;
+        var fields=new HashMap<String,Integer>();
+        for(int r=0;r<=source.lastContentRow;r++) {
+            for(var cell:source.sheet.getRow(r)==null?List.<Cell>of():source.sheet.getRow(r)) {
+                String value=clean(source.parsingText(cell));
+                if(value.equalsIgnoreCase(ZA_DDP)) {
+                    if(title>=0)throw zaInvalid(r,"重复标题");
+                    title=r;
+                }
+                if(value.equals("渠道代码")) {
+                    if(header>=0)throw zaInvalid(r,"重复表头");
+                    header=r;first=cell.getColumnIndex();
+                }
+            }
+            if(first>=0) {
+                var label=clean(source.text(r,first+1));
+                if(Set.of("参考时效","记泡方式","重量要求","尺寸要求").contains(label)
+                        &&fields.put(label,r)!=null)throw zaInvalid(r,"重复的"+label);
+            }
+        }
+        if(title<0||header<=title||fields.size()!=4||Collections.min(fields.values())<=header)throw zaInvalid(Math.max(header,0),"表头、DDP标题或服务说明不完整");
+        var labels=List.of("渠道代码","重量区间","运费(CNY/KG)","挂号费(CNY/ITEM)");
+        for(int i=0;i<labels.size();i++)if(!clean(source.text(header,first+i)).equalsIgnoreCase(labels.get(i)))
+            throw zaInvalid(header,"应为"+labels.get(i));
+        int weight=fields.get("重量要求"),volume=fields.get("记泡方式"),etaRow=fields.get("参考时效"),detail=first+2;
+        if(!clean(source.text(weight,detail)).matches("(?i)最小计费重量0\\.1kg[，,]最大重量不超过15kg[；;。]?"))
+            throw zaInvalid(weight,"100g起重或15kg上限有变");
+        if(!clean(source.text(volume,detail)).matches("体积重和实重取大值[，,]记泡系数6000[；;。]?"))
+            throw zaInvalid(volume,"计泡规则有变");
+        var eta=parseEtaCell(source.text(etaRow,detail),source.address(etaRow,detail),"参考时效");
+        if(eta==null)throw zaInvalid(etaRow,"参考时效不明确");
+        source.referenceRows.add(etaRow);
+        var last=new HashMap<String,BigDecimal>();
+        var blocks=new HashMap<String,String>();
+        var notes=new ArrayList<String>();
+        for(int r=header+1;r<=source.lastContentRow;r++) {
+            String label=clean(source.text(r,first)),band=clean(source.text(r,first+1));
+            if(source.rowEmpty(r))continue;
+            if(label.startsWith("备注")||label.equals("服务说明")||r>=Collections.min(fields.values())) {
+                if(ZA_RANGE.matcher(band).matches()||label.startsWith("极通环球-南非专线"))throw zaInvalid(r,"服务说明区域混入价格");
+                notes.add(String.join(" ",source.rowTexts(r)));continue;
+            }
+            if(label.equalsIgnoreCase("极通环球-南非专线-普货JT-HQ-MDPH")) {
+                source.filteredOtherRows.put(r,"南非DDP普货不在本次范围");continue;
+            }
+            boolean special=label.equalsIgnoreCase("极通环球-南非专线-特货JT-HQ-MDTH");
+            if(!special&&!label.equalsIgnoreCase("极通环球-南非专线-敏感JT-HQ-MDZM"))
+                throw zaInvalid(r,"渠道名称与产品代码不匹配");
+            String name=special?ZA_SPECIAL:ZA_SENSITIVE,code=special?"JT-HQ-MDTH":"JT-HQ-MDZM";
+            String block=source.address(r,first);
+            if(!blocks.computeIfAbsent(name,k->block).equals(block))throw zaInvalid(r,"产品区块重复或合并范围异常");
+            var target=selected(source,"极通环球",name,"",r,channels,false);
+            if(target==null){source.filteredOtherRows.put(r,"未选择该南非DDP渠道");continue;}
+            String attribute=special?"化妆品":"保健品";
+            if(!target.path("channelName").asText().equals(name)||(!source.scope.unrestricted()&&!target.path("logisticsAttribute").asText().equals(attribute)))
+                throw zaInvalid(r,"公司渠道或货物属性不一致");
+            target.put("logisticsAttribute",attribute);
+            var match=ZA_RANGE.matcher(band);
+            if(!match.matches())throw zaInvalid(r,"应为左开右闭重量段");
+            var from=new BigDecimal(match.group(1));var to=new BigDecimal(match.group(2));
+            if(from.compareTo(last.getOrDefault(name,BigDecimal.ZERO))!=0||to.compareTo(from)<=0
+                    ||to.compareTo(new BigDecimal("0.1"))<0)throw zaInvalid(r,"重量段不连续或重叠");
+            last.put(name,to);
+            for(int c=first;c<=first+3;c++) {
+                var cell=source.cell(r,c);
+                if(cell==null||source.formulaCells.contains(cell)||cell.getCellType()==CellType.FORMULA
+                        ||(c>first&&(cell.getRowIndex()!=r||cell.getColumnIndex()!=c))
+                        ||(c>=detail&&!source.rateEvidence(r,c).matches("[0-9]+(?:\\.[0-9]+)?")))
+                    throw zaInvalid(r,"缺价、公式、合并或非数值单元格 "+source.address(r,c));
+            }
+            var row=mapper.createObjectNode().put("areaName","南非").put("countryCode","ZA").put("sourceCountry","南非")
+                    .put("currency","CNY").put("pricingModel","per-kg").put("sourceProductCode",code).put("sourceProductCell",block)
+                    .put("allowedMarks",special?"化妆品、带电":"保健品").put("prohibitGeneralCargo",true)
+                    .put("weightFromKg",from).put("weightToKg",to).put("weightFromInclusive",false).put("weightToInclusive",true)
+                    .put("sourceWeightRange",band).put("sourceWeightCell",source.address(r,first+1))
+                    .put("sourcePriceCell",source.address(r,detail)).put("sourceFeeCell",source.address(r,detail+1))
+                    .put("sourceFeeLabel",labels.get(3)).put("sourceTaxText","南非专线(DDP)")
+                    .put("minChargeWeightKg",new BigDecimal("0.1")).put("sourceMinimumWeightKind","note")
+                    .put("sourceMinimumWeightCell",source.address(weight,detail)).put("sourceMinimumWeightText",source.text(weight,detail))
+                    .put("sourceVolumeDivisor",6000).put("sourceVolumeCell",source.address(volume,detail))
+                    .put("volumetric",false).put("volumeDivisor",0).put("sourceDimensions",source.text(fields.get("尺寸要求"),detail));
+            numeric(row,"pricePerKg",source,r,detail,target,false);
+            numeric(row,"registrationFee",source,r,detail+1,target,false);
+            if(row.path("pricePerKg").asDouble()<=0||row.path("registrationFee").asDouble()<=0)throw zaInvalid(r,"公斤价或挂号费非正数");
+            applyEta(row,eta,"footer");
+            warn(row,"南非DDP基础报价按实重，100g起计。出货核对体积重（长宽高厘米乘积/6000，取大）、尺寸、地址、收件人ID及查验费。");
+            add(target,row,source,r,file);
+        }
+        for(var name:ZA_CHANNELS)if(source.scope.match("极通环球",name,"").accepted()
+                &&last.getOrDefault(name,BigDecimal.ZERO).compareTo(BigDecimal.valueOf(15))!=0)
+            throw zaInvalid(header,name+"未完整覆盖0至15kg");
+        for(var target:channels.values())target.put("sourceNotes",String.join("\n",notes));
     }
 
     private boolean jitongBatterySheet(Source source) {

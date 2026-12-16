@@ -1,0 +1,16 @@
+{
+  "entries": [
+    {
+      "id": "c61e8895-6bec-4f9b-bcb7-235d93979d93",
+      "providerName": "极通环球", "providerAliases": [],
+      "channelName": "极通环球-南非专线(DDP)-特货", "aliases": [],
+      "productCodes": [], "logisticsAttribute": "化妆品", "enabled": true
+    },
+    {
+      "id": "eaac4d35-67a4-4651-a365-5f2708f93009",
+      "providerName": "极通环球", "providerAliases": [],
+      "channelName": "极通环球-南非专线(DDP)-敏感", "aliases": [],
+      "productCodes": [], "logisticsAttribute": "保健品", "enabled": true
+    }
+  ]
+}

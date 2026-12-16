@@ -1,14 +1,14 @@
 {
-  "version": "quotation-2026.12.16-01-login-network",
+  "version": "quotation-2026.12.16-02-jitong-za-ddp",
   "publishedOn": "2026-12-16",
   "policy": "optional",
   "requiredEpoch": "notice-v1",
-  "title": "登录时自动检测连接，支持查看故障记录",
+  "title": "支持极通环球南非 DDP 特货和敏感价表",
   "features": [
     {
-      "title": "网络恢复后可继续登录",
-      "description": "登录页会自动检查连接。若登录响应中断，系统会尝试核对当前账号的登录状态，不会自动重发密码。遇到异常可展开本机登录故障记录，复制后提供给管理员。",
-      "location": "登录页 · 重新检测和本机登录故障记录"
+      "title": "南非专线按货物属性匹配",
+      "description": "南非 DDP 特货适用化妆品、带电，敏感适用保健品。基础运费按实重计算，100 克起计，最高 15 公斤。出货前请核对体积重（长宽高厘米乘积除以 6000，和实重取较大值）、尺寸与地址限制。",
+      "location": "物流管理 · 极通环球 · 南非专线(DDP)"
     }
   ]
 }
