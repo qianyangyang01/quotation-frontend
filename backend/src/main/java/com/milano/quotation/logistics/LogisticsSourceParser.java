@@ -21,11 +21,15 @@ import javax.xml.parsers.DocumentBuilderFactory;
 /** Original workbooks are evidence, never executable instructions. No macros/evaluator/network. */
 @Service
 public class LogisticsSourceParser {
-    public static final String VERSION="jitong-za-ddp-2026.12.16-v41";
+    public static final String VERSION="weight-compat-2026.12.20-v42";
     private static final Set<String> HUAHAI_CONFIRMED_UNMARKED_COUNTRIES = Set.of(
             "阿根廷", "塞浦路斯", "印度", "印度尼西亚", "墨西哥", "菲律宾", "新加坡", "土耳其", "俄罗斯", "韩国", "泰国");
-    private static final String HUAHAI_MARKED_WEIGHT_CLAUSE =
-            "标记【限制20kg】对应的国家可走2-20kg的产品，起重2kg，具体尺寸另询";
+    private static final Pattern HUAHAI_MARKED_WEIGHT_CLAUSE = Pattern.compile(
+            "(?iu)标记【限制20[\\s\\p{Zs}]*kg】对应的国家可走2-20[\\s\\p{Zs}]*kg的产品，起重2[\\s\\p{Zs}]*kg，具体尺寸另询");
+    private static final Pattern HUAHAI_WEIGHT_MARK = Pattern.compile("(?i)限制[\\s\\p{Zs}]*20[\\s\\p{Zs}]*kg");
+    private static boolean hasSeparateWeightMark(String value) {
+        return HUAHAI_WEIGHT_MARK.matcher(HUAHAI_MARKED_WEIGHT_CLAUSE.matcher(value).replaceAll("")).find();
+    }
     private static final String SFYD_COSMETICS="全球专线化妆品";
     public static final long MAX_FILE_BYTES=100L*1024*1024;
     public static final int MAX_PRICE_ROWS_PER_SHEET=500;
@@ -1621,6 +1625,37 @@ public class LogisticsSourceParser {
         for(var target:channels.values())target.put("sourceNotes",String.join("\n",notes));
     }
 
+    private static final String BAND_NUMBER = "([0-9]+(?:\\.[0-9]+)?)";
+    private static final Pattern BATTERY_BAND = Pattern.compile("(?i)^"+BAND_NUMBER+"\\s*<\\s*W\\s*(?:≤|<=)\\s*"+BAND_NUMBER+"$");
+    private static final Pattern BATTERY_MISSING_LT = Pattern.compile("(?i)^"+BAND_NUMBER+"\\s*W\\s*(?:≤|<=)\\s*"+BAND_NUMBER+"$");
+
+    // Only infer the missing operator. Both numbers must already be present and independently corroborated.
+    private String batteryBand(Source source, int r, Columns c, String raw) {
+        var current = BATTERY_MISSING_LT.matcher(raw);
+        if (!current.matches() || r <= 0 || r >= source.lastContentRow || c.weight < 0 || c.country < 0
+                || c.code < 0 || c.rate < 0 || c.fee < 0) return raw;
+        String country = source.text(r,c.country);
+        if (!supportedCountryCode(countryCode(country))) return raw;
+        for (int n=r-1; n<=r+1; n++) {
+            if (!country.equals(source.text(n,c.country))
+                    || !JitongPureBatteryRules.CODE.equals(JitongPureBatteryRules.code(source.text(n,c.code)))
+                    || (c.zone>=0 && !source.text(n,c.zone).equals(source.text(r,c.zone)))
+                    || (c.origin>=0 && !source.text(n,c.origin).equals(source.text(r,c.origin)))
+                    || source.text(n,c.rate).isBlank() || source.text(n,c.fee).isBlank()
+                    || source.cell(n,c.weight)==null || source.cell(n,c.weight).getCellType()!=CellType.STRING
+                    || source.cell(n,c.weight).getRowIndex()!=n) return raw;
+        }
+        var left = BATTERY_BAND.matcher(source.text(r-1,c.weight));
+        var right = BATTERY_BAND.matcher(source.text(r+1,c.weight));
+        if (!left.matches() || !right.matches()) return raw;
+        var from = new BigDecimal(current.group(1));
+        var to = new BigDecimal(current.group(2));
+        if (from.compareTo(to)>=0 || from.compareTo(new BigDecimal(left.group(2)))!=0
+                || to.compareTo(new BigDecimal(right.group(1)))!=0
+                || from.compareTo(new BigDecimal(left.group(1)))<=0 || to.compareTo(new BigDecimal(right.group(2)))>=0) return raw;
+        return current.group(1)+"<W≤"+current.group(2);
+    }
+
     private boolean jitongBatterySheet(Source source) {
         if(JitongPureBatteryRules.named(source.sheet.getSheetName()))return true;
         for(int r=0;r<=Math.min(20,source.lastContentRow);r++) {
@@ -1886,7 +1921,8 @@ public class LogisticsSourceParser {
             var weight=!columns.fixedWeight.isBlank()?columns.fixedWeight:columns.from>=0?
                     source.numberText(r,columns.from)+(columns.boundsInGrams?"G":"")+"-"+source.numberText(r,columns.to)+(columns.boundsInGrams?"G":""):
                     columns.to>=0?"0-"+source.numberText(r,columns.to)+(columns.boundsInGrams?"G":""):source.text(r,weightColumn);
-            if(!looksRange(weight)) {
+            String verifiedWeight = jitongBattery ? batteryBand(source,r,columns,weight) : weight;
+            if(!looksRange(verifiedWeight)) {
                 // A copied/mistitled workbook heading must not hide a missing clothing price band.
                 var rowProduct=YanwenWanbangAdditionalRules.named(provider,columns.channel>=0?source.text(r,columns.channel):"");
                 if(rowProduct!=null&&rowProduct.code().equals("EUSLPHFZ-P")&&columns.rate>=0
@@ -1980,7 +2016,13 @@ public class LogisticsSourceParser {
             String zoneName=columns.zone>=0?defaultText(source.text(r,columns.zone),zone(countryRaw)):zone(countryRaw);
             if(rawCode.matches("[A-Z]{2}-[1-9][0-9]*"))zoneName=rawCode.substring(3)+"区";
             var embeddedZone=Pattern.compile("^([1-9一二三四五六七八九]区)[（(](.*)[)）]$").matcher(clean(weight));
-            String parseWeight=weight;
+            String parseWeight=verifiedWeight;
+            if (!verifiedWeight.equals(weight)) {
+                String note="原表重量段 "+weight+" 缺少小于号，按同一线路前后档核对为 "+verifiedWeight;
+                row.put("normalizationNote",note).put("sourceWeightCorrectionRule","jitong-battery-missing-lt")
+                        .put("sourceWeightCell",source.address(r,weightColumn));
+                warn(row,note);
+            }
             if(embeddedZone.matches()){zoneName=embeddedZone.group(1);parseWeight=embeddedZone.group(2);}
             // User-confirmed typo in this specific November workbook/cell, not a general gap-fill rule.
             if(provider.equals("顺丰")&&source.sheet.getSheetName().trim().equals("敏货电商专递")
@@ -2792,13 +2834,16 @@ public class LogisticsSourceParser {
             String rowNotes = row.path("notes").asText();
             if ("花海".equals(channel.path("providerName").asText())
                     && "HH全球专线-敏感货".equals(channel.path("channelName").asText())
-                    && "8361".equals(row.path("sourceProductCode").asText())
-                    && HUAHAI_CONFIRMED_UNMARKED_COUNTRIES.contains(row.path("sourceCountry").asText())
-                    && rowNotes.contains(HUAHAI_MARKED_WEIGHT_CLAUSE)
-                    && row.path("rawValues").valueStream().noneMatch(cell ->
-                        cell.asText().replace(HUAHAI_MARKED_WEIGHT_CLAUSE, "").matches("(?is).*限制\\s*20\\s*kg.*"))) {
-                // Exclude only the inapplicable clause from minimum-weight detection. Keep the original evidence.
-                rowNotes = rowNotes.replace(HUAHAI_MARKED_WEIGHT_CLAUSE, "");
+                    && "8361".equals(row.path("sourceProductCode").asText())) {
+                // Excel may use non-breaking spaces in either the common rule or the restriction.
+                rowNotes = rowNotes.replaceAll("\\p{Zs}", " ");
+                if (HUAHAI_CONFIRMED_UNMARKED_COUNTRIES.contains(row.path("sourceCountry").asText())
+                        && HUAHAI_MARKED_WEIGHT_CLAUSE.matcher(rowNotes).find()
+                        && !hasSeparateWeightMark(rowNotes)
+                        && row.path("rawValues").valueStream().noneMatch(cell -> hasSeparateWeightMark(cell.asText()))) {
+                    // Keep the original note as evidence. Only ignore the conditional clause for unmarked routes.
+                    rowNotes = HUAHAI_MARKED_WEIGHT_CLAUSE.matcher(rowNotes).replaceAll("");
+                }
             }
             LogisticsMinimumWeight.applyNotes(row,rowNotes,"");
             if(row.path("minChargeWeightKg").asDouble()==0&&(!row.has("sourceMinimumWeightKind")||row.path("sourceMinimumWeightKind").asText().equals("blank-column")))

@@ -40,6 +40,67 @@ class JitongPureBatteryTest {
         var bad=parser.parse(fixture(95,"JT-HQ-CD"),"极通环球.xlsx",directory()).path("channels").get(0);
         assertTrue(bad.path("errors").asInt()>0);assertFalse(bad.path("quoteReady").asBoolean());
     }
+    @Test void missingOperatorRequiresAdjacentMatchingBandsAndPreservesOriginalEvidence() throws Exception {
+        for (String middle : List.of("4W≤5","4.0 W <= 5","4W≤6","3W≤5","4W≤4","4W≤5kg?","4W≤5 other","W5")) {
+            boolean valid = middle.equals("4W≤5") || middle.equals("4.0 W <= 5");
+            checkBatteryBand(middle, "哥伦比亚", valid);
+        }
+        checkBatteryBand("4W≤5","以色列",false);
+        assertThrows(IllegalArgumentException.class, () -> LogisticsSourceParser.parseRange("4W≤5"));
+    }
+    private void checkBatteryBand(String middle,String lastCountry,boolean valid) throws Exception {
+        String code=JitongPureBatteryRules.CODE;
+        try(var book=new org.apache.poi.xssf.usermodel.XSSFWorkbook(new java.io.ByteArrayInputStream(fixture(95,code)))) {
+            var sheet=book.getSheetAt(0);
+            LogisticsSourceParserTest.row(sheet,12,code,"哥伦比亚","3<W≤4",103,30,"15-20工作日");
+            LogisticsSourceParserTest.row(sheet,13,code,"哥伦比亚",middle,103,32,"15-20工作日");
+            LogisticsSourceParserTest.row(sheet,14,code,lastCountry,"5<W≤10",103,35,"15-20工作日");
+            var c=parser.parse(LogisticsSourceParserTest.bytes(book),"极通环球.xlsx",directory()).path("channels").get(0);
+            assertEquals(valid,c.path("errors").asInt()==0,c.path("issues").toString());
+            if(!valid)return;
+            var row=c.path("rows").valueStream().filter(x->x.path("sourceRow").asInt()==14).findFirst().orElseThrow();
+            assertEquals(middle,row.path("sourceWeightRange").asText());
+            assertEquals(middle,row.path("rawValues").path("C14").asText());
+            assertEquals("C14",row.path("sourceWeightCell").asText());
+            assertTrue(row.path("normalizationNote").asText().contains("<W≤5"));
+            assertEquals(4,row.path("weightFromKg").asDouble());
+            assertFalse(row.path("weightFromInclusive").asBoolean());
+            assertEquals(5,row.path("weightToKg").asDouble());
+            assertTrue(row.path("weightToInclusive").asBoolean());
+            assertEquals(103,row.path("pricePerKg").asDouble());
+            assertEquals(32,row.path("registrationFee").asDouble());
+        }
+    }
+    @Test @EnabledIfSystemProperty(named="weight.samples",matches=".+")
+    void verifyDecemberWeightSamples() throws Exception {
+        Path dir=Path.of(System.getProperty("weight.samples"));
+        for (String key : List.of("jt","hh")) {
+            var cfg=(ObjectNode)mapper.readTree(Files.readAllBytes(dir.resolve(key+".json")));
+            var result=parser.parseForReview(Files.readAllBytes(dir.resolve(key+".xlsx")),
+                    key.equals("jt")?"极通环球.xlsx":"花海.xlsx",new CompanyChannelScope(cfg));
+            Files.writeString(dir.resolve(key+"-parsed.json"),result.toString());
+            assertEquals(1,result.path("channels").size());
+            var c=result.path("channels").get(0);
+            assertTrue(c.path("pricingReady").asBoolean(),c.path("blockingReasons")+" "+c.path("issues").toString().substring(0,Math.min(400,c.path("issues").toString().length())));
+            assertEquals(0,c.path("errors").asInt());
+            var rows=c.path("rows");
+            assertEquals(key.equals("jt")?106:121,rows.size());
+            if (key.equals("jt")) {
+                for (double[] sample : new double[][]{{4,442},{4.001,444.10},{5,547},{5.001,547.10}}) {
+                    var calc=new LogisticsBillingEngine(mapper).calculate(rows,mapper.createObjectNode().put("country","CO").put("weightKg",sample[0]));
+                    assertEquals(sample[1],calc.path("total").asDouble(),.0051,calc.toString());
+                }
+            } else {
+                var affected=rows.valueStream().filter(r->r.path("sourceRow").asInt()>=152 && r.path("sourceRow").asInt()<=162).toList();
+                assertEquals(11,affected.size());
+                for (var row:affected) {
+                    assertEquals(.05,row.path("minChargeWeightKg").asDouble());
+                    var calc=new LogisticsBillingEngine(mapper).calculate(rows,mapper.createObjectNode().put("country",row.path("countryCode").asText()).put("weightKg",.01));
+                    assertEquals(.05,calc.path("chargeWeightKg").asDouble(),calc.toString());
+                }
+            }
+        }
+    }
     @Test void blocksMissingMinimumEvidence() throws Exception {
         try(var book=new org.apache.poi.xssf.usermodel.XSSFWorkbook(new java.io.ByteArrayInputStream(fixture(95,"JT-HQ-MDCD")))) {
             book.getSheetAt(0).removeRow(book.getSheetAt(0).getRow(11));

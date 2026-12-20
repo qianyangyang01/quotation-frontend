@@ -15,16 +15,18 @@ import static com.milano.quotation.logistics.LogisticsSourceParserTest.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class HuahaiPriceRegionTest {
-    @Test void appliesTheUnmarkedMinimumOnlyToConfirmedHuahaiDestinations() throws Exception {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"kg", " kg", " KG", "\u00a0kg"})
+    void appliesTheUnmarkedMinimumOnlyToConfirmedHuahaiDestinations(String unit) throws Exception {
         String channelName = "HH全球专线-敏感货";
         String ordinary = "最低计费重量0.05 kg；不足起重按起重计费。";
-        String conditional = "标记【限制20kg】对应的国家可走2-20kg的产品，起重2kg，具体尺寸另询；";
+        String conditional = "标记【限制20kg】对应的国家可走2-20kg的产品，起重2kg，具体尺寸另询；".replace("kg", unit);
         String notes = ordinary + "\n2." + conditional;
         try (var book = new XSSFWorkbook()) {
             var sheet = book.createSheet("敏货");
             row(sheet, 0, "国家", "产品名称", "产品代码", "重量段始(KG)", "重量段终(KG)", "运费(RMB/KG)", "操作费(RMB/票)", "备注");
             row(sheet, 1, "印度", channelName, "8361", .05, 2, 115, 15, notes);
-            row(sheet, 2, "韩国", channelName, "8361", .05, 2, 55, 15, notes + "\n本线路标记【限制20kg】");
+            row(sheet, 2, "韩国", channelName, "8361", .05, 2, 55, 15, notes + "\n本线路标记【限制20 KG】");
             row(sheet, 3, "泰国", channelName, "8361", .05, 2, 35, 8, notes + "\n最低计费重量1 kg");
             row(sheet, 4, "法国", channelName, "8361", .05, 2, 65, 9, notes);
             var rows = channel(parser.parse(bytes(book), "花海.xlsx"), channelName).path("rows");
