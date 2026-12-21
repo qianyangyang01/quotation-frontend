@@ -94,7 +94,7 @@ class HuahaiPriceRegionTest {
             row(s,1,"德国",name,product,.05,2,65,20,"最低计费重量为 0.1 kg");
             row(s,2,"法国",name,product,.05,2,65,20,"不足50g不收");
             row(s,3,"意大利",name,product,.1,2,65,20,"");
-            row(s,4,"荷兰",name,product,.05,2,65,20,"");
+            row(s,4,"荷兰",name,product,.05,2,65,20,"最大尺寸：＜60×50×40 cm，不接受异形货物");
             row(s,5,"西班牙",name,product,.05,2,65,20,"限制20kg");
             var rows=channel(parser.parse(bytes(book),"花海.xlsx"),name).path("rows");
             assertEquals(5,rows.size());

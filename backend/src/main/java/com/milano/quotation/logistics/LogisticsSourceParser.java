@@ -2851,10 +2851,13 @@ public class LogisticsSourceParser {
     private static final Map<String,Set<String>> HUAHAI_50G_DESTINATIONS = Map.of(
             "8361", Set.of("BY","CL","DE","DK","ES","FI","FR","IT","NL","SE"),
             "7621", Set.of("CZ","DE","DK","ES","FI","FR","IT","NL","SE"));
+    private static final String HUAHAI_LIGHT_PARCEL =
+            "(?:(?:不足|低于|小于|少于|未满|<|＜)\\s*\\d+(?:\\.\\d+)?\\s*(?:kg|g|公斤|克)|\\d+(?:\\.\\d+)?\\s*(?:kg|g|公斤|克)\\s*以下)";
+    private static final String HUAHAI_REFUSAL = "(?:不收|不接|拒收|不予|不发|不承运|不寄|禁收)";
     private static final Pattern HUAHAI_COLLECTION_LIMIT = Pattern.compile(
-            "无起重|不设起重|不限起重|按实重计费|最低收寄|最低收件|起寄重量|起收重量|"
-            + "(?:不足|低于|小于|以下|少于|未满|<|＜)[^。；\\n]{0,20}(?:不收|不接|拒收|不予|不发|不承运|不寄|禁收)|"
-            + "(?:不收|不接|拒收|不予|不发|不承运|不寄|禁收)[^。；\\n]{0,20}(?:不足|低于|小于|以下|少于|未满|<|＜)");
+            "(?i)无起重|不设起重|不限起重|按实重计费|最低收寄|最低收件|起寄重量|起收重量|"
+            + HUAHAI_LIGHT_PARCEL + "[^。；\\n]{0,12}" + HUAHAI_REFUSAL + "|"
+            + HUAHAI_REFUSAL + "[^。；\\n]{0,12}" + HUAHAI_LIGHT_PARCEL);
 
     // A confirmed billing floor for these products only. A source minimum (including zero)
     // or a restriction takes precedence over this fallback, even when a sheet is reordered.
@@ -2871,8 +2874,9 @@ public class LogisticsSourceParser {
                 || row.path("weightFromKg").asDouble()!=0.05 || !row.path("weightFromInclusive").asBoolean()
                 || row.path("weightToKg").asDouble()<=0.05 || row.path("startWeightKg").asDouble()!=0
                 || row.path("minChargeWeightKg").asDouble()!=0 || row.has("sourceMinimumWeightKind")
-                || !row.path("blockingReason").asText().isBlank() || !row.path("pendingReason").asText().isBlank()) return;
-        String notes=row.path("notes").asText();
+                || row.path("blockingReason").asText().contains("最低计费重量")
+                || row.path("pendingReason").asText().contains("最低计费重量")) return;
+        String notes=row.path("notes").asText().replaceAll("\\p{Zs}"," ");
         if (HUAHAI_COLLECTION_LIMIT.matcher(notes).find() || HUAHAI_WEIGHT_MARK.matcher(notes).find()) return;
         row.put("minChargeWeightKg",new BigDecimal("0.05"))
                 .put("sourceMinimumWeightKind","confirmed-lower-bound")
