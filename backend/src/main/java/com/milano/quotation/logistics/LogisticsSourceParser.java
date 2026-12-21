@@ -21,7 +21,7 @@ import javax.xml.parsers.DocumentBuilderFactory;
 /** Original workbooks are evidence, never executable instructions. No macros/evaluator/network. */
 @Service
 public class LogisticsSourceParser {
-    public static final String VERSION="weight-boundaries-2026.12.21-v43";
+    public static final String VERSION="huahai-minimum-2026.12.21-v44";
     private static final Set<String> HUAHAI_CONFIRMED_UNMARKED_COUNTRIES = Set.of(
             "阿根廷", "塞浦路斯", "印度", "印度尼西亚", "墨西哥", "菲律宾", "新加坡", "土耳其", "俄罗斯", "韩国", "泰国");
     private static final Pattern HUAHAI_MARKED_WEIGHT_CLAUSE = Pattern.compile(
@@ -2848,6 +2848,37 @@ public class LogisticsSourceParser {
 
     static Map<String,String> minimumWeightCountries(){return COUNTRIES;}
 
+    private static final Map<String,Set<String>> HUAHAI_50G_DESTINATIONS = Map.of(
+            "8361", Set.of("BY","CL","DE","DK","ES","FI","FR","IT","NL","SE"),
+            "7621", Set.of("CZ","DE","DK","ES","FI","FR","IT","NL","SE"));
+    private static final Pattern HUAHAI_COLLECTION_LIMIT = Pattern.compile(
+            "无起重|不设起重|不限起重|按实重计费|最低收寄|最低收件|起寄重量|起收重量|"
+            + "(?:不足|低于|小于|以下|少于|未满|<|＜)[^。；\\n]{0,20}(?:不收|不接|拒收|不予|不发|不承运|不寄|禁收)|"
+            + "(?:不收|不接|拒收|不予|不发|不承运|不寄|禁收)[^。；\\n]{0,20}(?:不足|低于|小于|以下|少于|未满|<|＜)");
+
+    // A confirmed billing floor for these products only. A source minimum (including zero)
+    // or a restriction takes precedence over this fallback, even when a sheet is reordered.
+    private static void huahaiConfirmedMinimum(ObjectNode channel, ObjectNode row) {
+        if (!"花海".equals(channel.path("providerName").asText())) return;
+        String product=row.path("sourceProductCode").asText();
+        String country=row.path("countryCode").asText();
+        if (!HUAHAI_50G_DESTINATIONS.getOrDefault(product,Set.of()).contains(country)) return;
+        String name="8361".equals(product) ? "HH全球专线-敏感货" : "HH全球专线-特货";
+        String zone=row.path("zoneName").asText();
+        if (!name.equals(channel.path("channelName").asText()) || !"per-kg".equals(row.path("pricingModel").asText())
+                || !row.path("originRegion").asText().isBlank()
+                || !(zone.isBlank() || ("CZ".equals(country) && "共和国".equals(zone)))
+                || row.path("weightFromKg").asDouble()!=0.05 || !row.path("weightFromInclusive").asBoolean()
+                || row.path("weightToKg").asDouble()<=0.05 || row.path("startWeightKg").asDouble()!=0
+                || row.path("minChargeWeightKg").asDouble()!=0 || row.has("sourceMinimumWeightKind")
+                || !row.path("blockingReason").asText().isBlank() || !row.path("pendingReason").asText().isBlank()) return;
+        String notes=row.path("notes").asText();
+        if (HUAHAI_COLLECTION_LIMIT.matcher(notes).find() || HUAHAI_WEIGHT_MARK.matcher(notes).find()) return;
+        row.put("minChargeWeightKg",new BigDecimal("0.05"))
+                .put("sourceMinimumWeightKind","confirmed-lower-bound")
+                .put("sourceMinimumWeightText","用户确认：花海"+product+"首档50g起重，不足50g按50g计费");
+    }
+
     // Match the confirmed pair after selection of the effective price columns and sorting by route.
     private static boolean austriaSensitiveGap(ObjectNode channel, JsonNode prev, JsonNode row) {
         if (!"顺丰".equals(channel.path("providerName").asText())
@@ -2940,7 +2971,10 @@ public class LogisticsSourceParser {
                 if(from<end-1e-8)issue(channel,row.path("sourceRow").asInt(),"重量段","同一国家/分区/发货区域存在重叠档位","error");
                 if(from>end+0.00100001)issue(channel,row.path("sourceRow").asInt(),"重量段","原表重量区间不连续，缺口内不报价","warning");
             }
-            if (prev==null) standardJitongMinimum(channel,row,from);
+            if (prev==null) {
+                standardJitongMinimum(channel,row,from);
+                huahaiConfirmedMinimum(channel,row);
+            }
             previous.put(group,row);
             if(JitongPureBatteryRules.channel(channel)&&prev==null&&row.path("countryCode").asText().equals("IL")) {
                 row.put("minChargeWeightKg",from).put("weightFromInclusive",true)

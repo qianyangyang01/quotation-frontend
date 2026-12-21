@@ -46,6 +46,66 @@ class HuahaiPriceRegionTest {
     final LogisticsSourceParser parser = new LogisticsSourceParser(mapper, new LogisticsWorkbookService(mapper));
     static final String NOTES = "1、不接受异形件\n2、超尺寸费：180元/票\n3、销毁费：10元/票\n4、重派费：50元/票\n5、尺寸限制\n(1)最小尺寸要求：15cm*10cm*1cm；\n(2)单边≤60cm，三边和≤150cm\n6、重量限制：\n重量≤20kg；\n7、无需缴纳3欧/item的临时关税";
 
+    @Test void confirmedMinimumAppliesOnlyToTheFirstBandOfTheNineteenRoutes() throws Exception {
+        var engine=new LogisticsBillingEngine(mapper);
+        for (String product : java.util.List.of("8361","7621")) {
+            boolean sensitive=product.equals("8361");
+            String name=sensitive?"HH全球专线-敏感货":"HH全球专线-特货";
+            try (var book=new XSSFWorkbook()) {
+                var sheet=book.createSheet(sensitive?"敏货":"特货");
+                row(sheet,3,"国家","产品名称","产品代码","重量段始(KG)","重量段终(KG)","运费(RMB/KG)","操作费(RMB/票)","备注");
+                int n=4;
+                var countries=new java.util.ArrayList<>(java.util.List.of("德国","丹麦","西班牙","芬兰","法国","意大利","荷兰","瑞典"));
+                if(sensitive) countries.addAll(java.util.List.of("白俄罗斯","智利"));
+                else countries.add("捷克共和国");
+                for(String country:countries)row(sheet,n++,country,name,product,.05,.5,69,25,"");
+                row(sheet,n++,"德国",name,product,.501,2,65,20,"");
+                row(sheet,n++,sensitive?"捷克共和国":"智利",name,product,.05,2,70,24,"");
+                row(sheet,n,"美国",name,product,.05,2,70,24,"");
+                var prices=channel(parser.parse(bytes(book),"花海更新.xlsx"),name).path("rows");
+                assertEquals(countries.size()+3,prices.size());
+                int count=0;
+                for(var price:prices) {
+                    if(!countries.contains(price.path("sourceCountry").asText()) || price.path("weightFromKg").asDouble()>.05) {
+                        assertEquals(0,price.path("minChargeWeightKg").asDouble());
+                        continue;
+                    }
+                    count++;
+                    assertEquals("confirmed-lower-bound",price.path("sourceMinimumWeightKind").asText());
+                    for(double w:new double[]{.001,.049,.05,.051,.5}) {
+                        var input=mapper.createObjectNode().put("country",price.path("countryCode").asText())
+                                .put("zoneName",price.path("zoneName").asText()).put("weightKg",w);
+                        var result=engine.calculate(prices,input);
+                        assertEquals(Math.max(w,.05),result.path("chargeWeightKg").asDouble());
+                        assertEquals(Math.round((Math.max(w,.05)*69+25)*100)/100.0,result.path("total").asDouble());
+                    }
+                }
+                assertEquals(countries.size(),count);
+                assertEquals(52.57,engine.calculate(prices,mapper.createObjectNode().put("country","DE").put("weightKg",.501)).path("total").asDouble());
+            }
+        }
+    }
+
+    @Test void leavesDifferentBoundariesProductsAndCollectionRulesAlone() throws Exception {
+        for(String product:java.util.List.of("8361","9999"))try(var book=new XSSFWorkbook()) {
+            String name="HH全球专线-敏感货";
+            var s=book.createSheet("敏货");
+            row(s,0,"国家","产品名称","产品代码","重量段始(KG)","重量段终(KG)","运费(RMB/KG)","操作费(RMB/票)","备注");
+            row(s,1,"德国",name,product,.05,2,65,20,"最低计费重量为 0.1 kg");
+            row(s,2,"法国",name,product,.05,2,65,20,"不足50g不收");
+            row(s,3,"意大利",name,product,.1,2,65,20,"");
+            row(s,4,"荷兰",name,product,.05,2,65,20,"");
+            row(s,5,"西班牙",name,product,.05,2,65,20,"限制20kg");
+            var rows=channel(parser.parse(bytes(book),"花海.xlsx"),name).path("rows");
+            assertEquals(5,rows.size());
+            for(var r:rows) {
+                String cc=r.path("countryCode").asText();
+                double expected=cc.equals("DE")?.1:cc.equals("NL")&&product.equals("8361")?.05:0;
+                assertEquals(expected,r.path("minChargeWeightKg").asDouble(),cc);
+            }
+        }
+    }
+
     @Test void keepsMergedMainPricesWhenRemarksMentionWeightAndRedelivery() throws Exception {
         try (var book = new XSSFWorkbook()) {
             var sheet = book.createSheet("普货 ");
