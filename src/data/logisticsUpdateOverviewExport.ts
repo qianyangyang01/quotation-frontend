@@ -26,7 +26,7 @@ async function renderPage(data: OverviewExport, rows: PriceUpdateRow[], page: nu
   const counts = updateCounts(data.rows)
   text('价格更新概览', 40, 65, 38, '#233f57', true)
   text(`${data.country} · ${data.attribute} · ${data.weight} kg · 元 / 票`, 40, 111, 25)
-  text(data.batch.windowStartAt ? `操作人：${data.batch.operator} · 固定4小时 · ${data.batch.imports.length} 个原始上传批次` : `独立记录：${data.batch.batches[0]?.importBatchId || data.batch.rows[0]?.after.id}`, 40, 151, 20)
+  text(data.batch.windowStartAt ? `操作人：${data.batch.operator} · 固定4小时 · ${data.batch.imports.length} 个原始上传批次` : data.batch.id.startsWith('release:') ? `同批修正 · ${data.batch.id.slice(8,16)}` : `独立记录：${data.batch.batches[0]?.importBatchId || data.batch.rows[0]?.after.id}`, 40, 151, 20)
   text(data.batch.windowStartAt ? `导入窗口：${publicationTime(data.batch.windowStartAt)} — ${publicationTime(data.batch.windowEndAt!)}` : `发布时间：${publicationTime(data.batch.startedAt)} — ${publicationTime(data.batch.publishedAt)}`, 40, 186, 20)
   text(`导出范围：${data.filter}${data.search ? ' · 搜索：' + data.search : ''} · 共 ${data.rows.length} 条 · 第 ${page} / ${pages} 页`, 40, 221, 20, '#617b94', false, 1500)
   text(`涨价 ${counts.up} 条     降价 ${counts.down} 条     不变 ${counts.same} 条     首次 / 新增 / 移除 / 不可比 ${counts.first + counts.added + counts.removed + counts.unavailable} 条`, 40, 275, 25, '#294660', true)

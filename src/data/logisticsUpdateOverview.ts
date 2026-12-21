@@ -78,7 +78,7 @@ function compareUpdate(channel: HistoryChannel, region: string, after: HistoryPo
   return { key: `${after.id}|${region}`, channel, region, before, after, change, percent, status, reason, rollback: !!version.rollbackFromVersionId, importBatchId: version.rollbackFromVersionId ? null : version.importBatchId || null }
 }
 
-/** Only a source-confirmed import ID groups versions. Never guess a batch from dates, filenames or similar channel names. */
+/** Use confirmed uploads or an audited corrective publication. Never guess a batch from dates, filenames or similar channel names. */
 export function priceUpdateBatches(snapshot: RealPriceSnapshot, country: string, weight: number, attribute = ''): PriceUpdateBatch[] {
   const versions = new Map(snapshot.versions.map(version => [version.id, version]))
   const channels = snapshot.channels.filter(channel => matchesUpdateAttribute(channel, attribute))
@@ -93,7 +93,8 @@ export function priceUpdateBatches(snapshot: RealPriceSnapshot, country: string,
       // A region that exists only in later versions was not involved in this update.
       if (after.reason === '此版本无该国家 / 分区' && (!before || before.reason === '此版本无该国家 / 分区')) continue
       const importBatchId = version.rollbackFromVersionId ? null : version.importBatchId || null
-      const id = importBatchId ? `import:${importBatchId}` : `version:${version.id}`
+      const publication = !version.rollbackFromVersionId && version.publicationBatchId
+      const id = importBatchId ? `import:${importBatchId}` : publication ? `release:${publication}` : `version:${version.id}`
       let batch = batches.get(id)
       if (!batch) {
         batch = { id, importBatchId, startedAt: after.timestamp, publishedAt: after.timestamp, providers: [], files: [], rows: [] }

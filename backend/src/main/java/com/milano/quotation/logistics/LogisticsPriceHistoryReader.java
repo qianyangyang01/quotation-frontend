@@ -90,6 +90,36 @@ public class LogisticsPriceHistoryReader {
                 order by v.id
                 """).param("dataset", dataset).param("engine", LogisticsPriceHistoryCalculator.VERSION),
                 snapshot.putArray("versions"), revision);
+        // A corrective release may span several channels without a matching import result.
+        // Only attach the opaque operation key when one successful audit record proves the
+        // exact version, channel and transaction timestamp. Never expose audit details.
+        var releases = jdbc.sql("""
+                select v.id::text, min(md5(jsonb_build_array(a.actor_account, a.action, a.request_id,
+                    extract(epoch from a.created_at))::text))
+                from audit_log a
+                join logistics_version v on v.id::text = a.detail->>'afterVersionId'
+                    and v.channel_id::text = a.resource_id and v.published_at = a.created_at
+                join logistics_channel c on c.id = v.channel_id
+                where a.actor_account = 'codex-maintenance' and a.action like 'logistics.%'
+                    and a.resource_type = 'logistics-channel' and a.outcome = 'success'
+                    and nullif(btrim(a.request_id),'') is not null
+                    and c.dataset_id = :dataset and c.archived_at is null
+                    and v.status in ('published','superseded')
+                group by v.id having count(*) = 1
+                """).param("dataset", dataset).query(rs -> {
+                    var ids = new java.util.HashMap<String, String>();
+                    while (rs.next()) ids.put(rs.getString(1), rs.getString(2));
+                    return ids;
+                });
+        for (var version : snapshot.path("versions")) {
+            var id = version.path("id").asText();
+            var release = releases.get(id);
+            if (release != null && version.path("importBatchId").isNull()
+                    && version.path("rollbackFromVersionId").asText("").isBlank()) {
+                ((ObjectNode) version).put("publicationBatchId", release);
+                revision.update((id + release).getBytes(StandardCharsets.UTF_8));
+            }
+        }
         return snapshot.put("sourceRevision", HexFormat.of().formatHex(revision.digest()))
                 .put("capturedAt", Instant.now().toString());
     }

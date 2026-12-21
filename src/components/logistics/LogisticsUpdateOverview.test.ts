@@ -146,7 +146,7 @@ it('keeps original upload drilldown, four-hour anchor and returned aggregate int
     await nextTick()
     expect(host.querySelector('.batch-card.active')!.getAttribute('data-batch-id')).toBe('window:anchor')
     expect(host.querySelector('.batch-heading')!.textContent).toContain('08:00 — 12:00')
-    await click(host, '.batch-heading>button')
+    await click(host, '.batch-heading .text-button')
     expect(host.querySelectorAll('.original-batch-item')).toHaveLength(3)
     expect(host.querySelector<HTMLButtonElement>('[data-batch="import:anchor"] button')!.disabled).toBe(true)
     await click(host, '[data-batch="import:second"] button')

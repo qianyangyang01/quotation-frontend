@@ -3,7 +3,7 @@ import { calendarDay, weightedPricePeriod } from './logisticsPriceTrendAnalytics
 
 export interface HistoryChannel { id: string; ruleId: number; provider: string; code: string; current: string; name: string; attribute: string; enabled: boolean; quoteReady: boolean }
 export type PreparedPrice = Pick<HistoryPoint,'price'|'rate'|'fee'|'chargeWeight'|'model'|'intervalPrice'|'reason'>
-export interface PublishedPriceVersion { id: string; channel: string; number: number; status: string; publishedAt: string; fileName: string; rollbackFromVersionId?: string; importBatchId?: string | null; baseVersionId?: string | null; rows: (LogisticsPriceRow & { currency?: string })[]; preparedPrices?:Record<string,Record<string,PreparedPrice>> }
+export interface PublishedPriceVersion { id: string; channel: string; number: number; status: string; publishedAt: string; fileName: string; rollbackFromVersionId?: string; importBatchId?: string | null; publicationBatchId?: string; baseVersionId?: string | null; rows: (LogisticsPriceRow & { currency?: string })[]; preparedPrices?:Record<string,Record<string,PreparedPrice>> }
 export interface PriceHistoryImportBatch { id: string; importedAt: string; operator: string }
 export interface RealPriceSnapshot { capturedAt: string; sourceRevision?:string; dataset: string; channels: HistoryChannel[]; versions: PublishedPriceVersion[]; importBatches?: PriceHistoryImportBatch[] }
 export interface HistoryPoint { id: string; number: number; timestamp: string; date: string; price: number | null; rate: number | null; fee: number | null; chargeWeight: number | null; model: string; intervalPrice: number | null; reason: string; file: string }

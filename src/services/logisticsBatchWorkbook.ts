@@ -25,7 +25,7 @@ function rowValues(r: BatchExportRow): Cell[] {
   const beforeInterval = pieceBefore ? exportInterval(r.before) : null, afterInterval = pieceAfter ? exportInterval(r.after) : null
   return [r.country, r.channel.name, r.channel.attribute, r.region, r.weight,
     pieceBefore ? null : exportRate(r.before), pieceAfter ? null : exportRate(r.after), compatible ? r.rateDelta : null, compatible ? r.ratePercent : null,
-    exportFee(r.before), exportFee(r.after), compatible ? r.feeDelta : null, r.status, r.note, currencies.join(' / '), r.version.importBatchId || '独立发布',
+    exportFee(r.before), exportFee(r.after), compatible ? r.feeDelta : null, r.status, r.note, currencies.join(' / '), r.version.importBatchId || (r.version.publicationBatchId ? '同批修正 ' + r.version.publicationBatchId : '独立发布'),
     `V${r.version.number} / ${r.version.id}`, r.baseline ? `V${r.baseline.number} / ${r.baseline.id}` : '—', r.version.fileName, r.baseline?.fileName || '—',
     exportRules(r.before), exportRules(r.after), beforeInterval, afterInterval, compatible && beforeInterval !== null && afterInterval !== null ? afterInterval - beforeInterval : null,
     r.channel.provider, r.origin || '—', publicationTime(r.version.publishedAt), r.before ? `${r.before.sourceSheet || '—'} / ${r.before.sourceRow ?? '—'}` : '—', r.after ? `${r.after.sourceSheet || '—'} / ${r.after.sourceRow ?? '—'}` : '—']

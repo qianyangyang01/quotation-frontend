@@ -9,6 +9,16 @@ const props = defineProps<{ snapshot: RealPriceSnapshot; initialCountry: string;
 const emit = defineEmits<{ close: [] }>()
 const LogisticsBatchExport = defineAsyncComponent(() => import('./LogisticsBatchExport.vue'))
 const exportBatch = shallowRef<PriceUpdateGroup>()
+const showDetails = ref(false)
+function openBatch(item: PriceUpdateGroup, details = true) {
+  selectedBatch.value = item.id
+  showDetails.value = details
+  exportBatch.value = item
+}
+const channelsByBatch = computed(() => new Map(batches.value.map(item =>
+  [item.id, [...new Map(item.rows.map(row => [row.channel.id, row.channel.name])).values()]])))
+function channelNames(item: PriceUpdateGroup) { return channelsByBatch.value.get(item.id) || [] }
+function release(item: PriceUpdateGroup) { return item.id.startsWith('release:') }
 const dialog = ref<HTMLDialogElement>()
 const batchSearchInput = ref<HTMLInputElement>()
 const batchSearch = ref('')
@@ -26,7 +36,7 @@ const attributes = computed(() => priceHistoryAttributes(props.snapshot))
 const batches = computed(() => allCountryPriceUpdateGroups(props.snapshot, weight.value))
 const matchedBatches = computed(() => {
   const terms = batchSearch.value.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
-  return batches.value.filter(item => terms.every(term => batchLabel(item).toLocaleLowerCase().includes(term)))
+  return batches.value.filter(item => terms.every(term => [batchLabel(item), item.id, ...item.providers, ...item.files, ...channelNames(item)].join(' ').toLocaleLowerCase().includes(term)))
 })
 const batchPageSize = 10
 const batchPageCount = computed(() => Math.max(1, Math.ceil(matchedBatches.value.length / batchPageSize)))
@@ -38,7 +48,8 @@ function changeBatchPage(page: number) {
   if (first) selectedBatch.value = first.id
 }
 const batch = computed(() => batches.value.find(item => item.id === selectedBatch.value))
-watch(selectedBatch, () => { originalBatch.value = ''; drawer.value = ''; country.value = '全部国家'; search.value = ''; exportBatch.value = undefined })
+watch(selectedBatch, () => { originalBatch.value = ''; drawer.value = ''; country.value = '全部国家'; search.value = ''; if (exportBatch.value?.id !== selectedBatch.value) exportBatch.value = undefined })
+watch(() => props.snapshot, () => { exportBatch.value = undefined })
 const sourceBatches = computed(() => {
   const group = batch.value
   if (!group) return []
@@ -100,6 +111,7 @@ function viewOriginal(id: string) {
 function batchLabel(value: PriceUpdateGroup) {
   const providers = value.providers.length > 2 ? `${value.providers.slice(0, 2).join('、')}等 ${value.providers.length} 家` : value.providers.join('、')
   if (value.windowStartAt) return `${publicationTime(value.windowStartAt)} · ${value.operator} · ${value.imports.length} 个上传批次`
+  if (release(value)) return `${publicationTime(value.startedAt)} · ${providers} · 同批修正 · ${channelNames(value).length} 个渠道 · ${value.id.slice(8,16)}`
   const original = value.batches[0]!
   return `${publicationTime(value.startedAt)} · ${providers} · ${original.importBatchId ? '原始批次 ' + original.importBatchId.slice(0, 8) : (value.rows[0]?.rollback ? '回滚' : '单次发布') + ' V' + value.rows[0]?.after.number + ' · ' + value.rows[0]?.channel.name + ' · ' + value.id.slice(-6)}`
 }
@@ -133,30 +145,37 @@ async function download() {
   <dialog ref="dialog" class="update-overview" aria-modal="true" aria-labelledby="update-overview-title" @cancel.prevent="cancel" @click="backdropClick">
     <header class="overview-header" :inert="!!drawer">
       <div><h2 id="update-overview-title">价格更新概览 <span>{{ snapshot.dataset === 'local-demo-only' ? '样例数据' : '真实已发布价格' }}</span></h2><p>选择一次更新，查看全部国家和渠道的价格变化</p></div>
-      <div class="header-actions"><button type="button" class="primary" :disabled="!batch" @click="exportBatch = batch">下载批次明细</button><button type="button" :disabled="!visibleRows.length || downloading" @click="download">{{ downloading ? '生成中…' : '下载概览图' }}</button><button type="button" class="overview-close" aria-label="关闭更新概览" @click="emit('close')">×</button></div>
+      <div class="header-actions"><button type="button" class="primary" :disabled="!batch" @click="batch && openBatch(batch, false)">下载批次明细</button><button type="button" :disabled="!visibleRows.length || downloading" @click="download">{{ downloading ? '生成中…' : '下载概览图' }}</button><button type="button" class="overview-close" aria-label="关闭更新概览" @click="emit('close')">×</button></div>
     </header>
     <div class="overview-layout" :inert="!!drawer">
       <aside class="batch-sidebar" aria-label="更新批次列表">
         <div class="sidebar-title"><h3>更新批次</h3><span>每页10批</span></div>
-        <input ref="batchSearchInput" v-model="batchSearch" aria-label="搜索更新批次" placeholder="搜索日期 / 操作人" />
+        <input ref="batchSearchInput" v-model="batchSearch" aria-label="搜索更新批次" placeholder="日期 / 物流商 / 渠道 / 操作人" />
         <div class="batch-list">
-          <button v-for="item in pageBatches" :key="item.id" type="button" class="batch-card" :class="{ active: selectedBatch === item.id }" :aria-pressed="selectedBatch === item.id" :aria-label="batchLabel(item)" :data-batch-id="item.id" @click="selectedBatch = item.id">
+          <div v-for="item in pageBatches" :key="item.id" class="batch-entry" :class="{ chosen: selectedBatch === item.id }">
+          <button type="button" class="batch-card" :class="{ active: selectedBatch === item.id }" :aria-pressed="selectedBatch === item.id" :aria-label="batchLabel(item)" :data-batch-id="item.id" @click="selectedBatch = item.id">
             <b>{{ publicationTime(item.windowStartAt || item.startedAt) }}</b>
             <span v-if="item.windowStartAt">{{ item.operator }} · {{ item.imports.length }} 个上传批次</span>
+            <span v-else-if="release(item)">{{ item.providers.join('、') }} · 同批修正</span>
             <span v-else>{{ item.providers.join('、') }} · {{ item.batches[0]?.importBatchId ? '原始批次独立展示' : item.rows[0]?.rollback ? '回滚发布' : '单次发布' }}</span>
-            <small v-if="item.windowEndAt">至 {{ publicationTime(item.windowEndAt) }}</small><small v-else>{{ item.id.replace(/^(import|version):/, '').slice(0, 8) }} · {{ item.rows[0]?.channel.name }}</small>
+            <small :title="channelNames(item).join('、')">{{ channelNames(item).slice(0, 2).join('、') }}{{ channelNames(item).length > 2 ? ' 等' : '' }}</small>
           </button>
+          <div class="batch-entry-footer"><span>{{ channelNames(item).length }} 个渠道</span><button type="button" class="text-button" :aria-label="'查看批次详情 ' + batchLabel(item)" @click="openBatch(item)">批次详情 ›</button></div>
+          </div>
           <p v-if="!pageBatches.length" class="overview-empty">{{ batchSearch ? '没有匹配的更新批次' : '暂无已发布更新记录' }}</p>
         </div>
         <nav v-if="matchedBatches.length" class="batch-pagination" aria-label="更新批次分页"><span>共 {{ matchedBatches.length }} 批</span><div><button type="button" aria-label="上一页更新批次" :disabled="batchPage === 1" @click="changeBatchPage(batchPage - 1)">上一页</button><span aria-live="polite">{{ batchPage }} / {{ batchPageCount }}</span><button type="button" aria-label="下一页更新批次" :disabled="batchPage === batchPageCount" @click="changeBatchPage(batchPage + 1)">下一页</button></div></nav>
-        <p class="sidebar-note">同一操作人 · 首笔起固定4小时<br>原始上传批次保留，可展开追溯</p>
+        <p class="sidebar-note">上传按操作人从首笔起 4 小时归组<br>同批修正按发布操作归组</p>
       </aside>
       <main class="overview-main">
         <p v-if="error" class="overview-warning" role="alert">{{ error }}；当前保留上次成功读取的数据。</p>
         <p v-if="refreshing" class="overview-hint" role="status">正在刷新价格，当前保留已读取的更新记录。</p>
         <div class="batch-heading">
-          <div><h3 v-if="batch">{{ publicationTime(batch.windowStartAt || batch.startedAt) }}<template v-if="batch.windowEndAt"> — {{ publicationTime(batch.windowEndAt).slice(11) }}</template></h3><h3 v-else>选择更新批次</h3><p v-if="batch">{{ batch.operator || '独立发布记录' }} <span v-if="!batch.windowStartAt">· 无完整导入信息或回滚，独立展示</span></p></div>
-          <button v-if="batch" type="button" class="text-button" @click="openDrawer('uploads')">原始上传批次（{{ sourceBatches.length }}） ›</button>
+          <div><h3 v-if="batch">{{ publicationTime(batch.windowStartAt || batch.startedAt) }}<template v-if="batch.windowEndAt"> — {{ publicationTime(batch.windowEndAt).slice(11) }}</template></h3><h3 v-else>选择更新批次</h3><p v-if="batch"><template v-if="release(batch)">同批修正 · {{ batch.id.slice(8,16) }} · {{ channelNames(batch).length }} 个渠道</template><template v-else>{{ batch.operator || '独立发布记录' }} <span v-if="!batch.windowStartAt">· 无完整导入信息或回滚，独立展示</span></template></p></div>
+          <div v-if="batch" class="batch-tools">
+            <button v-if="!release(batch)" type="button" class="text-button" @click="openDrawer('uploads')">原始上传批次（{{ sourceBatches.length }}） ›</button>
+            <button type="button" class="detail-link" @click="openBatch(batch)">批次详情 · 全部重量段 ›</button>
+          </div>
         </div>
         <p class="overview-stats" aria-label="更新统计">{{ country }} · {{ attribute || '全部属性' }} · 涉及 {{ new Set(searchedRows.map(row => row.countryCode)).size }} 个国家、{{ channelCount }} 个渠道、{{ searchedRows.length }} 条价格记录</p>
         <div v-if="originalBatch" class="original-scope" role="status"><span>原始批次 {{ originalBatch.replace(/^import:/, '').slice(0, 8) }}</span><button type="button" class="text-button" @click="originalBatch = ''">返回整组汇总</button></div>
@@ -187,7 +206,7 @@ async function download() {
               <td :class="row.status">{{ updatePercent(row) }}</td><td><button type="button" class="text-button" :aria-label="`查看${row.countryName}${row.channel.name}价格详情`" @click="openDrawer('row', row)">查看</button></td>
             </tr></tbody>
           </table>
-          <div v-if="!visibleRows.length" class="overview-empty" role="status"><b>{{ !batch ? '当前范围暂无已发布更新记录' : !searchedRows.length ? '没有匹配的渠道' : '当前筛选下没有此类变动' }}</b><p v-if="batch">{{ filter === 'changed' && exceptional ? `另有 ${exceptional} 条新增、移除或无可比记录，可切换上方分类查看。` : '可切换“全部”或调整搜索条件查看。' }}</p></div>
+          <div v-if="!visibleRows.length" class="overview-empty" role="status"><b>{{ !batch ? '当前范围暂无已发布更新记录' : !searchedRows.length ? '没有匹配的渠道' : filter === 'changed' ? `按 ${weight} kg 试算没有涨跌` : '当前筛选下没有此类变动' }}</b><p v-if="batch">{{ filter === 'changed' && exceptional ? `另有 ${exceptional} 条新增、移除或无可比记录，可切换上方分类查看。` : '可切换“全部”或调整搜索条件查看。' }}</p><button v-if="batch && filter === 'changed'" type="button" class="text-button" @click="openBatch(batch)">查看整批价格、起重和重量区间变化 ›</button></div>
         </div>
         <nav class="row-pagination" aria-label="渠道明细分页"><div>共 {{ visibleRows.length }} 条 <label><select v-model="pageSize" aria-label="每页明细条数"><option :value="10">每页10条</option><option :value="20">每页20条</option><option :value="50">每页50条</option></select></label></div><div><button type="button" aria-label="上一页渠道明细" :disabled="rowPage === 1" @click="rowPage--">上一页</button><span aria-live="polite">{{ rowPage }} / {{ rowPageCount }}</span><button type="button" aria-label="下一页渠道明细" :disabled="rowPage === rowPageCount" @click="rowPage++">下一页</button></div></nav>
         <p class="overview-hint">按 {{ weight }} kg 比较已发布价格，含渠道原生固定费；新增、移除及无可比价单独列示。下载包含全部筛选结果。</p>
@@ -207,14 +226,15 @@ async function download() {
             <h4>{{ detailRow.countryName }} · {{ detailRow.channel.name }}</h4><p>{{ detailRow.channel.provider }} · {{ detailRow.channel.attribute }} · {{ detailRow.region }} · {{ weight }} kg</p>
             <div class="detail-prices"><div><small>更新前价格</small><strong>{{ price(detailRow.before?.price) }}</strong><small v-if="detailRow.before">V{{ detailRow.before.number }} · {{ publicationTime(detailRow.before.timestamp) }}</small><small>{{ detailRow.before?.reason || (!detailRow.before ? detailRow.reason : '') }}</small></div><div><small>更新后价格</small><strong>{{ price(detailRow.after.price) }}</strong><small>V{{ detailRow.after.number }} · {{ publicationTime(detailRow.after.timestamp) }}</small><small>{{ detailRow.after.reason }}</small></div></div>
             <p class="detail-amount" :class="detailRow.status">{{ updateAmount(detailRow) }} <span>{{ updatePercent(detailRow) }}</span></p><p v-if="detailRow.reason">{{ detailRow.reason }}</p><p v-if="detailRow.before?.price === 0">原价为0，不计算涨跌幅。</p>
-            <dl><dt>更新前源文件</dt><dd>{{ detailRow.before?.file || '无更早记录' }}</dd><dt>更新后源文件</dt><dd>{{ detailRow.after.file }}</dd><dt>原始上传批次</dt><dd>{{ detailRow.importBatchId || '无导入批次 / 独立发布' }}</dd><dt>发布版本</dt><dd>{{ detailRow.after.id }}</dd></dl><p v-if="detailRow.rollback">此条为回滚发布记录，独立保留。</p>
-            <button type="button" class="text-button" @click="drawer = 'uploads'">查看本组原始上传批次 ›</button>
+            <dl><dt>更新前源文件</dt><dd>{{ detailRow.before?.file || '无更早记录' }}</dd><dt>更新后源文件</dt><dd>{{ detailRow.after.file }}</dd><dt>原始上传批次</dt><dd>{{ detailRow.importBatchId || (batch && release(batch) ? '同批修正 · ' + batch.id.slice(8,16) : '无导入批次 / 独立发布') }}</dd><dt>发布版本</dt><dd>{{ detailRow.after.id }}</dd></dl><p v-if="detailRow.rollback">此条为回滚发布记录，独立保留。</p>
+            <button v-if="batch && release(batch)" type="button" class="text-button" @click="closeDrawer(); openBatch(batch)">查看同批全部渠道 ›</button>
+            <button v-else type="button" class="text-button" @click="drawer = 'uploads'">查看本组原始上传批次 ›</button>
           </template>
         </div>
       </section>
     </div>
   </dialog>
-  <LogisticsBatchExport v-if="exportBatch" :batch="exportBatch" :snapshot="snapshot" @close="exportBatch = undefined" />
+  <LogisticsBatchExport v-if="exportBatch" :batch="exportBatch" :key="exportBatch.id" :details="showDetails" :snapshot="snapshot" @close="exportBatch = undefined" />
 </template>
 
 <style scoped>
@@ -222,4 +242,12 @@ async function download() {
 .drawer-shade{position:absolute;inset:0;z-index:10;background:#20395445;display:flex;justify-content:flex-end}.detail-drawer{width:min(560px,100%);height:100%;background:#fff;box-shadow:-12px 0 40px #1e385326;display:flex;flex-direction:column;min-height:0}.detail-drawer>header{display:flex;align-items:center;justify-content:space-between;padding:18px 20px;border-bottom:1px solid #e1e8f0}.detail-drawer h3{margin:0;font-size:20px}.detail-drawer>header button{font-size:23px;border:0;padding:0 8px}.drawer-body{padding:20px;overflow:auto;overflow-wrap:anywhere}.drawer-body h4{font-size:18px;margin:0 0 8px}.drawer-body>p{color:#6b8097;font-size:13px}.original-batch-item{padding:16px 0;border-bottom:1px solid #e3eaf2}.original-batch-item b{font-size:14px}.original-batch-item small{display:block;color:#7b8da2;font-size:12px;margin-top:7px}.original-batch-item button{margin-top:10px;font-size:12px}.detail-prices{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:20px}.detail-prices>div{padding:14px;background:#f4f7fb;border-radius:8px;display:flex;flex-direction:column;gap:5px}.detail-prices small{font-size:12px;color:#7c8ea2}.detail-prices strong{font-size:25px}.drawer-body .detail-amount{font-size:22px;font-weight:700}.drawer-body .detail-amount.up{color:#ce423b}.drawer-body .detail-amount.down{color:#168878}.detail-amount span{font-size:15px;margin-left:12px}.drawer-body dt{font-size:12px;color:#8091a4;margin-top:16px}.drawer-body dd{margin:5px 0 0;font-size:13px}
 @media(max-width:1150px){.overview-table{min-width:680px}.overview-table td{font-size:12px;padding:9px 7px}.overview-table th{padding:9px 7px;font-size:11px}.channel-cell b{font-size:12px}.after-cell strong,.amount-cell b{font-size:15px}.overview-table td:nth-child(3),.overview-table td:nth-child(4){white-space:nowrap}.overview-layout{grid-template-columns:205px minmax(0,1fr)}.overview-main{padding:14px;gap:8px}.overview-tabs{gap:5px;flex-wrap:wrap}.overview-tabs button{padding:7px;font-size:12px;flex:1 0 27%}.country-search{width:130px}.overview-header{padding:14px 18px}.batch-heading h3{font-size:18px}.unit{display:none}.overview-toolbar{gap:7px}.overview-toolbar label{font-size:11px}.overview-toolbar select{max-width:105px}.overview-footer span{display:none}.batch-sidebar{padding:14px 12px}}
 @media(max-width:700px){.update-overview{width:calc(100vw - 12px);height:96dvh;overflow:auto;border-radius:9px}.overview-header{padding:12px;align-items:flex-start}.overview-header h2{font-size:20px}.overview-header h2 span{display:none}.overview-header p{font-size:11px}.header-actions{gap:6px}.header-actions .primary{font-size:11px;padding:7px}.overview-layout{display:flex;flex-direction:column;flex:none;min-height:auto}.batch-sidebar{max-height:260px;border-right:0;border-bottom:1px solid #e1e8f0;gap:7px;padding:10px 12px}.sidebar-title h3{font-size:15px}.batch-list{display:flex;gap:8px;overflow:auto;flex:none;padding:2px}.batch-list .batch-card{width:200px;flex-shrink:0;margin:0;padding:8px}.batch-card b{font-size:13px}.batch-pagination{display:flex;justify-content:space-between;align-items:center;gap:10px}.batch-pagination>span{margin:0}.sidebar-note{display:none}.overview-main{min-height:690px;padding:12px}.batch-heading{flex-wrap:wrap}.batch-heading h3{font-size:16px}.overview-stats{font-size:11px}.country-strip{align-items:flex-end}.country-search{width:120px}.country-chips button{min-width:68px}.overview-toolbar{flex-wrap:wrap}.overview-toolbar>input{flex-basis:100%;width:100%}.overview-table-scroll{height:330px;flex:none}.row-pagination{flex-wrap:wrap}.overview-footer{padding:10px 12px}.overview-header{flex-shrink:0}.detail-drawer{position:fixed;inset:0;width:100%;height:100dvh}.drawer-shade{position:fixed}.overview-tabs button{font-size:11px}}
+.batch-entry{border:1px solid #d7e2ef;border-left:3px solid #d7e2ef;background:white;border-radius:7px;margin:0 0 9px}
+.batch-entry.chosen{background:#eaf3ff;border-color:#bdd6f5;border-left-color:#2169c4}
+.batch-entry .batch-card,.batch-entry .batch-card.active{border:0;background:transparent;margin:0;padding:10px 11px 5px;width:100%}
+.batch-card small{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.5;color:#576f88}
+.batch-entry-footer,.batch-tools{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px}
+.batch-entry-footer{margin:0 11px 5px;color:#506780;border-top:1px solid #dce6f3;padding-top:3px}
+.batch-tools{flex-wrap:wrap}.batch-tools .detail-link{background:#edf5ff;border-color:#c5dcfa;color:#165ba8;font-weight:600}
+@media(max-width:700px){.batch-entry{flex:0 0 200px;margin:0}.batch-entry .batch-card{padding:6px 9px}.batch-card small{-webkit-line-clamp:1}.batch-entry-footer{margin-bottom:1px}.batch-tools{justify-content:flex-end}}
 </style>

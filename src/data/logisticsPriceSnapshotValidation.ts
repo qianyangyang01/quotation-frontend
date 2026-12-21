@@ -23,6 +23,7 @@ export function assertPriceSnapshot(value:unknown):asserts value is RealPriceSna
   for(const v of value.versions){
     if(!object(v)||typeof v.id!=='string'||!v.id||versions.has(v.id)||typeof v.channel!=='string'||!channels.has(v.channel))return bad()
     if(!date(v.publishedAt)||!Number.isInteger(v.number)||!['published','superseded'].includes(String(v.status))||!Array.isArray(v.rows))return bad()
+    if(v.publicationBatchId!==undefined&&(typeof v.publicationBatchId!=='string'||!/^[a-f0-9]{32}$/.test(v.publicationBatchId)))return bad()
     versions.add(v.id)
     for(const row of v.rows){
       if(!object(row)||typeof row.countryCode!=='string'||(row.zoneName!=null&&typeof row.zoneName!=='string'))return bad()

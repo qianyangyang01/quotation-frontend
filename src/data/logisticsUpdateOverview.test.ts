@@ -8,6 +8,17 @@ const version = (id: string, number: number, price: number | null, overrides: Pa
 const snapshot = (channels: HistoryChannel[], versions: PublishedPriceVersion[]): RealPriceSnapshot => ({ capturedAt: '2026-11-03T01:00:00Z', dataset: 'test', channels, versions })
 
 describe('published price update overview', () => {
+  it('uses an audited correction key across channels without mixing uploads or rollbacks', () => {
+    const publicationBatchId = 'a'.repeat(32)
+    const input = snapshot(['A','B','C','D','E'].map(id => channel(id)), [
+      version('A', 2, 70, { publicationBatchId }), version('B', 2, 80, { publicationBatchId }),
+      version('C', 2, 90, { publicationBatchId, rollbackFromVersionId: 'c-1' }),
+      version('D', 2, 50, { publicationBatchId, importBatchId: 'other' }), version('E', 2, 50),
+    ])
+    const groups = allCountryPriceUpdateGroups(input, 1)
+    expect(groups.map(g => g.id).sort()).toEqual(['import:other', 'release:' + publicationBatchId, 'version:C-2', 'version:E-2'])
+    expect(groups.find(g => g.id.startsWith('release:'))?.rows.map(r => r.channel.id).sort()).toEqual(['A','B'])
+  })
   it('groups only confirmed import IDs, never filenames or coincident timestamps, and excludes drafts', () => {
     const data = snapshot([channel('A'), channel('B'), channel('C')], [version('A', 1, 53), version('B', 1, 75), version('C', 1, 10), version('A', 2, 67, { importBatchId: 'batch' }), version('B', 2, 73, { importBatchId: 'batch' }), version('C', 2, 13), version('C', 3, 100, { status: 'draft', importBatchId: 'batch' })])
     const original = JSON.stringify(data)

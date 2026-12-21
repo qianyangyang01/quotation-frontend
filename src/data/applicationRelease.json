@@ -1,14 +1,14 @@
 {
-  "version": "quotation-2026.12.16-02-jitong-za-ddp",
-  "publishedOn": "2026-12-16",
+  "version": "quotation-2026.12.21-03-price-details",
+  "publishedOn": "2026-12-21",
   "policy": "optional",
   "requiredEpoch": "notice-v1",
-  "title": "支持极通环球南非 DDP 特货和敏感价表",
+  "title": "物流价格更新支持查看批次详情",
   "features": [
     {
-      "title": "南非专线按货物属性匹配",
-      "description": "南非 DDP 特货适用化妆品、带电，敏感适用保健品。基础运费按实重计算，100 克起计，最高 15 公斤。出货前请核对体积重（长宽高厘米乘积除以 6000，和实重取较大值）、尺寸与地址限制。",
-      "location": "物流管理 · 极通环球 · 南非专线(DDP)"
+      "title": "按渠道查看整批价格和计费规则的变化",
+      "description": "点击批次详情，按渠道和国家查看各重量段更新前后的公斤价、每票费、起重和重量区间。同一次修正发布的多个渠道集中展示，可展开查看来源和版本。",
+      "location": "物流管理 · 渠道价格变动 · 价格更新概览"
     }
   ]
 }

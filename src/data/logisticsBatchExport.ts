@@ -20,11 +20,16 @@ export type VersionRowsLoader = (version: PublishedPriceVersion, signal?: AbortS
 const published = (v: PublishedPriceVersion) => !!v.publishedAt && ['published', 'superseded'].includes(v.status)
 const order = (a: PublishedPriceVersion, b: PublishedPriceVersion) => Date.parse(a.publishedAt) - Date.parse(b.publishedAt) || a.number - b.number
 
-/** Membership comes from confirmed import IDs, never current screen filters or current channel prices. */
+/** Include every published member, even when the trial weight has no price. */
 export function batchExportVersions(snapshot: RealPriceSnapshot, batch: PriceUpdateGroup) {
   const imports = new Set([...batch.imports.map(i => i.id), ...batch.batches.flatMap(b => b.importBatchId ? [b.importBatchId] : [])])
   const explicit = new Set(batch.batches.filter(b => !b.importBatchId).flatMap(b => b.rows.map(r => r.after.id)))
   if (batch.id.startsWith('version:')) explicit.add(batch.id.slice(8))
+  if (batch.id.startsWith('release:')) {
+    for (const v of snapshot.versions) {
+      if (v.publicationBatchId && !v.importBatchId && !v.rollbackFromVersionId && batch.id === `release:${v.publicationBatchId}`) explicit.add(v.id)
+    }
+  }
   return snapshot.versions.filter(v => published(v) && (explicit.has(v.id) || (!v.rollbackFromVersionId && !!v.importBatchId && imports.has(v.importBatchId)))).sort(order)
 }
 function baselineFor(snapshot: RealPriceSnapshot, after: PublishedPriceVersion) {

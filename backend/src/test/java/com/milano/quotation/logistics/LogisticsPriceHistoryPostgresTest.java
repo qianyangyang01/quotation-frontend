@@ -99,6 +99,30 @@ class LogisticsPriceHistoryPostgresTest {
   assertEquals(before,source(old));service.snapshot();
   assertEquals(oldCalculation,jdbc.sql("select calculated_at::text from logistics_price_history_projection where version_id=:id").param("id",old).query(String.class).single());
  }
+ @Test void correctionsRequireAnUnambiguousSuccessfulAuditForTheExactPublishedVersion(){
+  var reader=new LogisticsPriceHistoryReader(dataSource,mapper);
+  var prior=reader.snapshot();
+  var request=UUID.randomUUID().toString();
+  var insert="""
+   insert into audit_log(id,request_id,actor_account,action,resource_type,resource_id,outcome,detail,created_at)
+   select gen_random_uuid(),:request,'codex-maintenance','logistics.weight-boundary.complete',
+      'logistics-channel',:resource,:outcome,jsonb_build_object('afterVersionId',id),published_at
+   from logistics_version where id=:version
+   """;
+  java.util.function.BiConsumer<String,String> record=(resource,outcome)->jdbc.sql(insert)
+    .param("request",request).param("resource",resource).param("outcome",outcome).param("version",old).update();
+  record.accept(UUID.randomUUID().toString(),"success");
+  record.accept(channel.toString(),"failure");
+  assertEquals(prior.path("sourceRevision"),reader.snapshot().path("sourceRevision"));
+  record.accept(channel.toString(),"success");
+  var snapshot=reader.snapshot();
+  var v=snapshot.path("versions").valueStream().filter(o->old.toString().equals(o.path("id").asText())).findFirst().orElseThrow();
+  assertTrue(v.path("publicationBatchId").asText().matches("[a-f0-9]{32}"));
+  assertFalse(snapshot.toString().contains(request));
+  assertNotEquals(prior.path("sourceRevision"),snapshot.path("sourceRevision"));
+  record.accept(channel.toString(),"success");
+  assertEquals(prior.path("sourceRevision"),reader.snapshot().path("sourceRevision"));
+ }
  @Test void webReaderMatchesPublishedSnapshotAndRejectsMissingProjections(){
   var reader=new LogisticsPriceHistoryReader(dataSource,mapper);
   var original=service.snapshot();var actual=reader.snapshot();
