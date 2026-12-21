@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, onUnmounted } from 'vue'
+import { computed, ref, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
 import AppTopbar from '@/components/AppTopbar.vue'
 import PageLoadNotice from '@/components/PageLoadNotice.vue'
@@ -8,6 +8,7 @@ import ApplicationReleaseNotes from '@/components/ApplicationReleaseNotes.vue'
 import { appUpdate } from '@/services/appUpdate'
 import { authState, isAuthenticated } from '@/data/authStore'
 import { hasRequestAccountChanged } from '@/services/http'
+import { setPasteReportOwner } from '@/services/pasteReports'
 import { installButtonFeedback } from '@/services/buttonFeedback'
 import '@/styles/buttonFeedback.css'
 
@@ -19,6 +20,12 @@ onMounted(() => { removeButtonFeedback = installButtonFeedback() })
 onUnmounted(() => removeButtonFeedback?.())
 
 const accountChanged = ref(hasRequestAccountChanged())
+watch(() => {
+  const user = authState.current
+  if (!user || accountChanged.value || user.mustChangePassword || !authState.permissions.includes('purchase')) return
+  return { id: user.id, account: user.account }
+}, user => setPasteReportOwner(user), { immediate: true })
+onUnmounted(() => setPasteReportOwner())
 const showAccountChange = () => { accountChanged.value = true }
 const refreshAccount = () => window.location.reload()
 onMounted(() => window.addEventListener('quotation:account-changed', showAccountChange))

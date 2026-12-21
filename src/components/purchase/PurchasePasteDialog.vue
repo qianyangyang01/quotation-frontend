@@ -94,7 +94,7 @@ async function save() {
   if (!check.value.canSave || busy.value || pending.value) return
   const rows = check.value.records
   const skipped = [...check.value.skippedRows]
-  const attempt = startPasteCheck()
+  const attempt = startPasteCheck(props.unified)
   activeCheck = attempt
   checking.value = busy.value = true
   message.value = '正在校验并预览，请稍候…'
@@ -177,7 +177,7 @@ async function confirmSave() {
         <textarea v-if="showCopyFallback" class="copy-fallback" aria-label="已保存的SKU和品类" :value="savedShareText" readonly @focus="($event.target as HTMLTextAreaElement).select()" />
         <details v-if="lastIssue" class="paste-diagnostics">
           <summary>本页最近一次校验异常或等待记录</summary>
-          <p>仅本标签页保留。排查时可复制下方记录，不含采购资料。时间为 UTC。</p>
+          <p>校验异常和长时间等待会自动上报，断网时暂存，恢复后补报。不含采购内容或价格。下方时间为 UTC。</p>
           <code>{{ lastIssue }}</code>
         </details>
         <footer><span>已填写 {{ check.records.length }} 条<small>{{ savedCount ? `上次成功新增/更新 ${savedCount} 条，可复制SKU和品类。` : '预览后统一确认保存；已有SKU仅更新已填写字段。' }}</small></span><div><button v-if="checking" class="cancel-check" @click="stopCheck('取消')">取消校验</button><button v-else :disabled="busy" @click="close">{{ pending ? '返回编辑' : savedCount && !check.records.length ? '完成' : '取消' }}</button><button v-if="pending" class="primary" :disabled="busy" @click="confirmSave">{{ busy ? '正在保存…' : '确认全部保存' }}</button><button v-else class="primary" :disabled="busy || !check.canSave" @click="save">{{ busy ? '正在校验…' : `预览并保存 ${check.records.length} 条` }}</button><button class="copy-saved" :disabled="busy || copying || !savedShareText" @click="copySaved">{{ copying ? '正在复制…' : '一键复制SKU和品类' }}</button></div></footer>

@@ -1,14 +1,14 @@
 {
-  "version": "quotation-2026.12.21-04-paste-recovery",
+  "version": "quotation-2026.12.21-05-paste-reports",
   "publishedOn": "2026-12-21",
   "policy": "optional",
   "requiredEpoch": "notice-v1",
-  "title": "采购粘贴校验支持取消并保留输入",
+  "title": "采购粘贴校验异常自动上报",
   "features": [
     {
-      "title": "校验超时后可重新预览",
-      "description": "普通粘贴和统一粘贴校验时可随时取消。等待 5 秒后显示当前步骤，15 秒超时后保留已填内容。只有点击确认全部保存才会写入采购资料。",
-      "location": "采购资料 · 统一粘贴资料（五档）和粘贴新增"
+      "title": "校验遇到故障时无需手动复制记录",
+      "description": "校验超时、连接失败或等待较久时，自动上报步骤、耗时和随机编号，不含采购内容、价格或登录凭证。断网时在本机暂存，恢复联网并登录原账号后补报。上报不会重复保存采购资料。",
+      "location": "采购资料 · 普通粘贴和统一粘贴（五档）"
     }
   ]
 }
