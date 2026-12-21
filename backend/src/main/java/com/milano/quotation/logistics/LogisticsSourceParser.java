@@ -21,7 +21,7 @@ import javax.xml.parsers.DocumentBuilderFactory;
 /** Original workbooks are evidence, never executable instructions. No macros/evaluator/network. */
 @Service
 public class LogisticsSourceParser {
-    public static final String VERSION="weight-compat-2026.12.20-v42";
+    public static final String VERSION="weight-boundaries-2026.12.21-v43";
     private static final Set<String> HUAHAI_CONFIRMED_UNMARKED_COUNTRIES = Set.of(
             "阿根廷", "塞浦路斯", "印度", "印度尼西亚", "墨西哥", "菲律宾", "新加坡", "土耳其", "俄罗斯", "韩国", "泰国");
     private static final Pattern HUAHAI_MARKED_WEIGHT_CLAUSE = Pattern.compile(
@@ -2024,15 +2024,6 @@ public class LogisticsSourceParser {
                 warn(row,note);
             }
             if(embeddedZone.matches()){zoneName=embeddedZone.group(1);parseWeight=embeddedZone.group(2);}
-            // User-confirmed typo in this specific November workbook/cell, not a general gap-fill rule.
-            if(provider.equals("顺丰")&&source.sheet.getSheetName().trim().equals("敏货电商专递")
-                    &&file.contains("20261101")&&countryCode(countryRaw).equals("AT")&&r==61&&weightColumn==8
-                    &&clean(parseWeight).equalsIgnoreCase("5.001-30KG")
-                    &&clean(source.text(r,6)).matches("98(?:\\.0+)?")&&clean(source.text(r,7)).matches("23(?:\\.0+)?")) {
-                parseWeight="2.001-30KG";
-                row.put("normalizationNote","用户于2026-11-02确认：奥地利I62原表5.001-30KG为笔误，按2.001-30KG；公斤价98、每票费23不变")
-                        .put("sourceWeightCorrectionRule","sf-sensitive-austria-20261101-I62");
-            }
             if(provider.equals("万邦")||provider.equals("云速递")) {
                 for(int c=0;c<source.width(r);c++) {
                     var label=source.text(r,c);var found=Pattern.compile("([1-9一二三四五六七八九]区(?:[.、,，][1-9一二三四五六七八九]区)*)").matcher(label);
@@ -2857,6 +2848,54 @@ public class LogisticsSourceParser {
 
     static Map<String,String> minimumWeightCountries(){return COUNTRIES;}
 
+    // Match the confirmed pair after selection of the effective price columns and sorting by route.
+    private static boolean austriaSensitiveGap(ObjectNode channel, JsonNode prev, JsonNode row) {
+        if (!"顺丰".equals(channel.path("providerName").asText())
+                || !"敏货电商专递".equals(channel.path("channelName").asText())
+                || !"AT".equals(row.path("countryCode").asText())
+                || !row.path("zoneName").asText().isBlank()
+                || !row.path("originRegion").asText().isBlank()
+                || prev.path("weightFromKg").asDouble()!=0.501 || prev.path("weightToKg").asDouble()!=2
+                || row.path("weightFromKg").asDouble()!=5.001 || row.path("weightToKg").asDouble()!=30
+                || prev.path("sourceRow").asInt()+1!=row.path("sourceRow").asInt()) return false;
+        for (var band:List.of(prev,row)) {
+            if (!"敏货电商专递".equals(band.path("sourceSheet").asText().trim())
+                    || !"per-kg".equals(band.path("pricingModel").asText())
+                    || !band.path("weightFromInclusive").asBoolean() || !band.path("weightToInclusive").asBoolean()
+                    || band.path("pricePerKg").asDouble()<=0 || !band.has("registrationFee")) return false;
+        }
+        for (var field:List.of("pricePerKg","registrationFee","minChargeWeightKg","billingStepKg","startWeightKg"))
+            if (prev.path(field).asDouble()!=row.path(field).asDouble()) return false;
+        return prev.path("billingStepBands").equals(row.path("billingStepBands"));
+    }
+
+    // Only the first band in each country/zone/origin may include the rounded-up minimum.
+    private static void standardJitongMinimum(ObjectNode channel, ObjectNode row, double from) {
+        if (!"极通环球".equals(channel.path("providerName").asText())
+                || !"per-kg".equals(row.path("pricingModel").asText()) || from<=0
+                || !Set.of("极通环球专线-标准定制敏感","极通环球专线-标准定制特货")
+                    .contains(channel.path("channelName").asText())) return;
+        var raw=row.path("sourceWeightRange").asText();
+        var first=Pattern.compile("(?i)[(（]\\s*首重\\s*(\\d+(?:\\.\\d+)?)\\s*(KG|G|公斤|克)\\s*[)）]\\s*$").matcher(raw);
+        if (first.find()) {
+            double kg=new BigDecimal(first.group(1)).movePointLeft(
+                    first.group(2).matches("(?i)G|克") ? 3 : 0).doubleValue();
+            if (kg!=from) return;
+            row.put("minChargeWeightKg",kg).put("sourceMinimumWeightKind","note")
+                    .put("sourceMinimumWeightText",first.group().trim());
+        } else if (from==0.1 && "IL".equals(row.path("countryCode").asText())
+                && row.path("zoneName").asText().isBlank() && row.path("minChargeWeightKg").asDouble()==0.05
+                && "note".equals(row.path("sourceMinimumWeightKind").asText()) && !raw.contains("首重")) {
+            row.put("minChargeWeightKg",from).put("sourceMinimumWeightKind","confirmed-lower-bound")
+                    .put("sourceMinimumWeightText","用户确认：以色列标准定制敏感、特货按100g起重，不足补到100g");
+        }
+        if (from==row.path("minChargeWeightKg").asDouble() && !row.path("weightFromInclusive").asBoolean()
+                && Set.of("note","column","column-inherited","confirmed-lower-bound")
+                    .contains(row.path("sourceMinimumWeightKind").asText())) {
+            row.put("weightFromInclusive",true).put("normalizationNote","极通标准定制首档包含最低计费重，不足按起重计费，保留原重量表达式");
+        }
+    }
+
     private void finish(ObjectNode channel,String provider) {
         if(channel.path("providerName").asText().isBlank())issue(channel,0,"物流商","价格结构已识别，但物流商名称未识别，请确认来源后再导入","error");
         if(!channel.has("templateStatus"))channel.put("templateStatus","known");
@@ -2881,6 +2920,12 @@ public class LogisticsSourceParser {
             var prev=previous.get(group); double from=row.path("weightFromKg").asDouble(),to=row.path("weightToKg").asDouble();
             if(prev!=null) {
                 var end=prev.path("weightToKg").asDouble();
+                if (austriaSensitiveGap(channel,prev,row)) {
+                    from=2.001;
+                    row.put("weightFromKg",new BigDecimal("2.001"))
+                            .put("sourceWeightCorrectionRule","sf-sensitive-austria-matching-bands")
+                            .put("normalizationNote","用户确认：奥地利敏货相邻同价档 0.501-2 和 5.001-30 kg，后档从 2.001 kg 起，原表内容保留");
+                }
                 if(provider.equals("云速递")&&row.path("countryCode").asText().equals("US")&&row.path("zoneName").asText().isBlank()) {
                     String channelName=channel.path("channelName").asText();
                     boolean confirmed=(channelName.equals("全球专线带电")&&from==2&&to==30&&end==5)
@@ -2895,6 +2940,7 @@ public class LogisticsSourceParser {
                 if(from<end-1e-8)issue(channel,row.path("sourceRow").asInt(),"重量段","同一国家/分区/发货区域存在重叠档位","error");
                 if(from>end+0.00100001)issue(channel,row.path("sourceRow").asInt(),"重量段","原表重量区间不连续，缺口内不报价","warning");
             }
+            if (prev==null) standardJitongMinimum(channel,row,from);
             previous.put(group,row);
             if(JitongPureBatteryRules.channel(channel)&&prev==null&&row.path("countryCode").asText().equals("IL")) {
                 row.put("minChargeWeightKg",from).put("weightFromInclusive",true)

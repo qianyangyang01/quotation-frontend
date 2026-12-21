@@ -42,9 +42,21 @@ class SfSensitiveLatestWeightTest {
             assertEquals(33.79,engine.calculate(rows,mapper.createObjectNode().put("country","FR").put("weightKg",.3)).path("total").asDouble());
         }
     }
-    @Test void doesNotCorrectAnotherEditionOrAnotherPrice()throws Exception {
+    @Test void repairsMatchingEditionsButPreservesDifferentPricesAndGenuineGaps()throws Exception {
         try(var b=book()) {
-            assertEquals(5.001,row(parse(b,"顺丰20261201.xlsx"),62).path("weightFromKg").asDouble());
+            var channel=parse(b,"顺丰20261201.xlsx");
+            assertEquals(2.001,row(channel,62).path("weightFromKg").asDouble());
+            var engine=new LogisticsBillingEngine(mapper);
+            for(double w:new double[]{2,2.001,3,5,5.001,30}) {
+                var result=engine.calculate(channel.path("rows"),mapper.createObjectNode().put("country","AT").put("weightKg",w));
+                assertEquals(Math.round((98*w+23)*100)/100.0,result.path("total").asDouble());
+            }
+            b.getSheetAt(0).getRow(60).getCell(7).setCellValue(24);
+            assertEquals(5.001,row(parse(b,"顺丰新表.xlsx"),62).path("weightFromKg").asDouble());
+            b.getSheetAt(0).getRow(60).getCell(7).setCellValue(23);
+            b.getSheetAt(0).getRow(60).getCell(8).setCellValue("0.501-1KG");
+            assertEquals(5.001,row(parse(b,"顺丰新表.xlsx"),62).path("weightFromKg").asDouble());
+            b.getSheetAt(0).getRow(60).getCell(8).setCellValue("0.501-2KG");
             b.getSheetAt(0).getRow(61).getCell(6).setCellValue(99);
             assertEquals(5.001,row(parse(b,"顺丰20261101.xlsx"),62).path("weightFromKg").asDouble());
         }
