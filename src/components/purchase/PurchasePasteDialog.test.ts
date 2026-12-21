@@ -312,3 +312,42 @@ it('previews and confirms legacy updates in the unified entry with the original 
   expect(saved).toHaveBeenCalledWith({ added: 0, updated: 1, unchanged: 0, skipped: 0 })
   expect(document.querySelector('[role="status"]')!.textContent).toContain('更新已计入修改记录')
 })
+
+it.each([false, true])('cancels preview, protects edits from a late response and never submits, unified=%s', async unified => {
+  const saved = mount(unified)
+  await paste([row('P-SECRET')])
+  let late!: (data: unknown) => void
+  request.mockImplementationOnce(() => new Promise(resolve => { late = resolve }))
+  button('预览并保存 1 条').click(); await tick()
+  button('取消校验').click(); await tick()
+  expect(request.mock.calls[0]![1].signal.aborted).toBe(true)
+  expect(cell(0, 3).value).toBe('P-SECRET')
+  expect(document.querySelector('.paste-diagnostics')?.textContent).not.toContain('P-SECRET')
+  await paste([row('P-EDIT')])
+  request.mockResolvedValueOnce(preview('P-EDIT'))
+  button('预览并保存 1 条').click(); await tick()
+  late(preview('P-SECRET')); await tick()
+  expect(document.querySelector('.paste-preview')?.textContent).toContain('P-EDIT')
+  expect(document.querySelector('.paste-preview')?.textContent).not.toContain('P-SECRET')
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(saved).not.toHaveBeenCalled()
+})
+
+it('shows the waiting step and releases a stalled preview even if fetch ignores abort', async () => {
+  vi.useFakeTimers()
+  try {
+    mount(true); await paste([row('P-WAIT')])
+    request.mockImplementationOnce((_path, _init, trace) => {
+      trace.mark('csrf')
+      return new Promise(() => {})
+    })
+    button('预览并保存 1 条').click(); await tick()
+    await vi.advanceTimersByTimeAsync(5100)
+    expect(document.querySelector('.paste-message')?.textContent).toContain('登录校验信息')
+    await vi.advanceTimersByTimeAsync(9900)
+    expect(document.querySelector('.paste-message')?.textContent).toContain('超时')
+    expect(cell(0, 3).value).toBe('P-WAIT')
+    expect(button('预览并保存 1 条').disabled).toBe(false)
+    expect(request).toHaveBeenCalledTimes(1)
+  } finally { vi.useRealTimers() }
+})

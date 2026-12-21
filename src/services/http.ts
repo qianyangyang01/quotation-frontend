@@ -46,11 +46,23 @@ async function parseEnvelope<T>(response: Response): Promise<ApiEnvelope<T>> {
   return body
 }
 
-async function ensureCsrf(signal?: AbortSignal | null) {
+export type RequestPhase = 'preparing' | 'csrf' | 'version' | 'sending' | 'reading' | 'received'
+export interface RequestTrace {
+  id: string
+  mark: (phase: RequestPhase, status?: number) => void
+}
+
+// A random correlation ID survives proxies that replace X-Request-Id.
+function traceQuery(trace?: RequestTrace) {
+  return trace ? '?previewTrace=' + encodeURIComponent(trace.id) : ''
+}
+async function ensureCsrf(signal?: AbortSignal | null, trace?: RequestTrace) {
   if (csrf) return csrf
   const generation = csrfGeneration
-  const response = await fetch(`${API_BASE}/auth/csrf`, { credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' }, signal: signal || AbortSignal.timeout(20_000) })
+  trace?.mark('csrf')
+  const response = await fetch(`${API_BASE}/auth/csrf${traceQuery(trace)}`, { credentials: 'include', cache: 'no-store', headers: { Accept: 'application/json' }, signal: signal || AbortSignal.timeout(20_000) })
   const token = (await parseEnvelope<{ headerName: string; token: string }>(response)).data
+  signal?.throwIfAborted()
   if (generation !== csrfGeneration) throw new DOMException('Session changed', 'AbortError')
   if (typeof token?.headerName !== 'string' || !token.headerName || typeof token.token !== 'string' || !token.token) {
     throw new ApiError('登录校验信息无效', response.status, 'INVALID_RESPONSE', 'unknown')
@@ -72,7 +84,7 @@ export function prepareLoginCsrf(refresh = false): Promise<LoginFailure | undefi
   return pending
 }
 
-export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+export async function request<T>(path: string, init: RequestInit = {}, trace?: RequestTrace): Promise<T> {
   const account = expectedAccount
   guardAccount(path, account)
   const method = String(init.method || 'GET').toUpperCase()
@@ -93,7 +105,7 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   const signal = deadline ? (init.signal ? AbortSignal.any([init.signal, deadline.signal]) : deadline.signal) : init.signal
   const headers = new Headers(init.headers)
   headers.set('Accept', 'application/json')
-  headers.set('X-Request-Id', crypto.randomUUID())
+  headers.set('X-Request-Id', trace?.id ?? crypto.randomUUID())
   if (account) headers.set('X-Expected-Account', account)
   if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json')
   const endOperation = !isReadOnlyRequest(path, method) ? appUpdate.beginOperation() : () => undefined
@@ -110,16 +122,22 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
         if (failure) throw failure
         if (generation !== csrfGeneration) throw new DOMException('Session changed', 'AbortError')
       }
-      const token = await ensureCsrf(signal)
+      const token = await ensureCsrf(signal, trace)
       headers.set(token.headerName, token.token)
     }
     guardAccount(path, account)
-    if (needsCurrentClient) await appUpdate.ensureCurrent(signal)
+    if (needsCurrentClient) {
+      trace?.mark('version')
+      await appUpdate.ensureCurrent(signal)
+    }
     guardAccount(path, account)
     signal?.throwIfAborted()
     if (isLogin) loginStarted = Date.now()
-    const response = await fetch(`${API_BASE}${path}`, { ...init, signal: signal ?? (isLogin ? AbortSignal.timeout(15_000) : undefined), method, headers, credentials: 'include' })
+    trace?.mark('sending')
+    const response = await fetch(`${API_BASE}${path}${traceQuery(trace)}`, { ...init, signal: signal ?? (isLogin ? AbortSignal.timeout(15_000) : undefined), method, headers, credentials: 'include' })
+    trace?.mark('reading', response.status)
     const result = await parseEnvelope<T>(response)
+    trace?.mark('received')
     if (isLogin && !result?.data) throw new ApiError('登录信息无效', response.status, 'INVALID_RESPONSE', 'unknown')
     guardAccount(path, account)
     return result.data

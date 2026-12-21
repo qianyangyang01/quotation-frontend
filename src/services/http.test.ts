@@ -219,3 +219,19 @@ describe('quotation API client', () => {
     await expect(upload.promise).rejects.toMatchObject({name:'AbortError'})
   })
 })
+
+it('correlates only traced preview requests and reports response progress without payloads', async () => {
+  const mark = vi.fn()
+  const id = crypto.randomUUID()
+  const mock = vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({ data: { headerName: 'X-CSRF', token: 'csrf' } })))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ data: { rows: [] } })))
+    .mockResolvedValueOnce(new Response(JSON.stringify({ data: {} })))
+  vi.stubGlobal('fetch', mock)
+  await request('/purchase-products/paste/shared/preview', { method: 'POST', body: '[]' }, { id, mark })
+  await request('/purchase-products/paste/shared/confirm', { method: 'POST', body: '{}' })
+  expect(mock.mock.calls.map(call => call[0])).toEqual([
+    '/api/v1/auth/csrf?previewTrace=' + id, '/api/v1/purchase-products/paste/shared/preview?previewTrace=' + id,
+    '/api/v1/purchase-products/paste/shared/confirm',
+  ])
+  expect(mark.mock.calls).toEqual([['csrf'], ['version'], ['sending'], ['reading', 200], ['received']])
+})

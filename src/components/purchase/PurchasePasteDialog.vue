@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { lastPasteIssue, startPasteCheck } from '@/services/pasteDiagnostics'
 import { applyPurchasePaste, emptyPurchasePasteRow, SPECIAL_PURCHASE_PASTE_COLUMNS, SPECIAL_UNIFIED_PURCHASE_PASTE_COLUMNS, PURCHASE_PASTE_LIMIT, validatePurchasePaste, syncPasteFreeShipping, type PurchasePastePatch } from '@/data/purchasePaste'
 import { readAutoPurchaseClipboardResult } from '@/data/purchaseClipboardAuto'
 import { previewPurchasePaste, confirmPurchasePaste, type PastePreview, type PasteSavedCounts, type PasteSkipped } from '@/services/purchasePaste'
@@ -66,17 +67,61 @@ async function copySaved() {
     message.value = '浏览器未允许自动复制，请选中下方内容，按 Ctrl + C 复制'
   } finally { copying.value = false }
 }
+const checking = ref(false)
+const lastIssue = ref(lastPasteIssue())
+let activeCheck: ReturnType<typeof startPasteCheck> | undefined
+let deadline: ReturnType<typeof setTimeout> | undefined
+let progress: ReturnType<typeof setInterval> | undefined
+
+function finishCheck() {
+  clearTimeout(deadline)
+  clearInterval(progress)
+  activeCheck = undefined
+  checking.value = busy.value = false
+}
+function stopCheck(reason: '取消' | '超时') {
+  const attempt = activeCheck
+  if (!attempt) return
+  finishCheck()
+  attempt.controller.abort()
+  lastIssue.value = attempt.record(reason)
+  const cause = reason === '取消' ? '已取消校验' : attempt.stage() + '超时（15 秒）'
+  message.value = cause + '。资料已保留，尚未保存，可重新预览。'
+}
+onBeforeUnmount(() => { if (activeCheck) stopCheck('取消') })
+
 async function save() {
-  if (!check.value.canSave || busy.value) return
-  busy.value = true; message.value = '正在校验并预览，请稍候…'
+  if (!check.value.canSave || busy.value || pending.value) return
   const rows = check.value.records
   const skipped = [...check.value.skippedRows]
+  const attempt = startPasteCheck()
+  activeCheck = attempt
+  checking.value = busy.value = true
+  message.value = '正在校验并预览，请稍候…'
+  progress = setInterval(() => {
+    const seconds = Math.floor(attempt.elapsed() / 1000)
+    if (activeCheck === attempt && seconds >= 5) {
+      message.value = attempt.stage() + '，已等待 ' + seconds + ' 秒。累计等待 15 秒将停止校验，已填资料会保留。'
+    }
+  }, 1000)
+  deadline = setTimeout(() => { if (activeCheck === attempt) stopCheck('超时') }, 15_000)
   try {
-    const preview = await previewPurchasePaste(rows, props.unified)
+    const preview = await previewPurchasePaste(rows, props.unified, attempt.controller.signal, attempt.trace)
+    if (activeCheck !== attempt) return
     pending.value = { preview, rows, skipped }
     message.value = '请核对新增和更新内容，确认后统一保存。'
-  } catch (error) { message.value = error instanceof Error ? error.message : '预览失败，数据已保留，请重试' }
-  finally { busy.value = false }
+    finishCheck()
+    await nextTick()
+    if (attempt.elapsed() >= 5000) lastIssue.value = attempt.record('较慢')
+  } catch (error) {
+    if (activeCheck !== attempt) return
+    finishCheck()
+    const cause = error instanceof TypeError ? attempt.stage() + '时连接失败'
+      : error instanceof DOMException ? '校验中断'
+      : error instanceof Error ? error.message : '预览失败'
+    message.value = cause + '。资料已保留，尚未保存。'
+    if ((error as { status?: number } | null)?.status !== 422) lastIssue.value = attempt.record('失败')
+  }
 }
 async function confirmSave() {
   if (!pending.value || busy.value) return
@@ -130,8 +175,13 @@ async function confirmSave() {
         <div v-if="check.issues.length" class="paste-errors"><b>{{ check.issues.length }}处需要修正</b><button v-for="(issue,i) in check.issues.slice(0,5)" :key="i" @click="focusCell(issue.row,issue.column)">第{{ issue.row + 1 }}行 {{ columns[issue.column]?.[0] }}：{{ issue.message }}</button></div>
         <p v-if="message" class="paste-message" role="status">{{ message }}</p>
         <textarea v-if="showCopyFallback" class="copy-fallback" aria-label="已保存的SKU和品类" :value="savedShareText" readonly @focus="($event.target as HTMLTextAreaElement).select()" />
-        <footer><span>已填写 {{ check.records.length }} 条<small>{{ savedCount ? `上次成功新增/更新 ${savedCount} 条，可复制SKU和品类。` : '预览后统一确认保存；已有SKU仅更新已填写字段。' }}</small></span><div><button :disabled="busy" @click="close">{{ pending ? '返回编辑' : savedCount && !check.records.length ? '完成' : '取消' }}</button><button v-if="pending" class="primary" :disabled="busy" @click="confirmSave">{{ busy ? '正在保存…' : '确认全部保存' }}</button><button v-else class="primary" :disabled="busy || !check.canSave" @click="save">{{ busy ? '正在校验…' : `预览并保存 ${check.records.length} 条` }}</button><button class="copy-saved" :disabled="busy || copying || !savedShareText" @click="copySaved">{{ copying ? '正在复制…' : '一键复制SKU和品类' }}</button></div></footer>
-        <div v-if="busy" class="paste-progress" role="progressbar" aria-label="正在保存采购数据"><span /></div>
+        <details v-if="lastIssue" class="paste-diagnostics">
+          <summary>本页最近一次校验异常或等待记录</summary>
+          <p>仅本标签页保留。排查时可复制下方记录，不含采购资料。时间为 UTC。</p>
+          <code>{{ lastIssue }}</code>
+        </details>
+        <footer><span>已填写 {{ check.records.length }} 条<small>{{ savedCount ? `上次成功新增/更新 ${savedCount} 条，可复制SKU和品类。` : '预览后统一确认保存；已有SKU仅更新已填写字段。' }}</small></span><div><button v-if="checking" class="cancel-check" @click="stopCheck('取消')">取消校验</button><button v-else :disabled="busy" @click="close">{{ pending ? '返回编辑' : savedCount && !check.records.length ? '完成' : '取消' }}</button><button v-if="pending" class="primary" :disabled="busy" @click="confirmSave">{{ busy ? '正在保存…' : '确认全部保存' }}</button><button v-else class="primary" :disabled="busy || !check.canSave" @click="save">{{ busy ? '正在校验…' : `预览并保存 ${check.records.length} 条` }}</button><button class="copy-saved" :disabled="busy || copying || !savedShareText" @click="copySaved">{{ copying ? '正在复制…' : '一键复制SKU和品类' }}</button></div></footer>
+        <div v-if="busy" class="paste-progress" role="progressbar" :aria-label="checking ? '正在校验采购数据' : '正在保存采购数据'"><span /></div>
         <div v-if="confirmClose" class="paste-close-confirm" role="alert"><span>关闭后将丢弃尚未保存的粘贴数据。</span><button @click="confirmClose=false">继续编辑</button><button @click="emit('close')">丢弃并关闭</button></div>
       </section>
     </div>
@@ -139,6 +189,12 @@ async function confirmSave() {
 </template>
 
 <style scoped>
+.paste-dialog .cancel-check{color:#195387;border-color:#89b6df;background:#f3f9ff}
+.paste-diagnostics{margin:0 24px 6px;font-size:12px;color:#436487;max-height:102px;overflow:auto;flex-shrink:0}
+.paste-diagnostics summary{cursor:pointer;padding:4px 0}
+.paste-diagnostics code{display:block;user-select:all;overflow-wrap:anywhere;background:#f3f6fa;padding:6px}
+.paste-dialog:has(.paste-diagnostics){overflow-y:auto}
+
 .paste-template-link{margin:0 20px 8px;align-self:flex-start;color:#176247;font-size:12px;font-weight:700;text-decoration:none;padding:7px 12px;border:1px solid #c6ddce;border-radius:6px;background:#f1f8f3}
 .paste-grid th.quantity-column{background:#deedd8;color:#284a28}
 

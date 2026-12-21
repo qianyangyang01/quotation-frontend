@@ -1,14 +1,14 @@
 {
-  "version": "quotation-2026.12.21-03-price-details",
+  "version": "quotation-2026.12.21-04-paste-recovery",
   "publishedOn": "2026-12-21",
   "policy": "optional",
   "requiredEpoch": "notice-v1",
-  "title": "物流价格更新支持查看批次详情",
+  "title": "采购粘贴校验支持取消并保留输入",
   "features": [
     {
-      "title": "按渠道查看整批价格和计费规则的变化",
-      "description": "点击批次详情，按渠道和国家查看各重量段更新前后的公斤价、每票费、起重和重量区间。同一次修正发布的多个渠道集中展示，可展开查看来源和版本。",
-      "location": "物流管理 · 渠道价格变动 · 价格更新概览"
+      "title": "校验超时后可重新预览",
+      "description": "普通粘贴和统一粘贴校验时可随时取消。等待 5 秒后显示当前步骤，15 秒超时后保留已填内容。只有点击确认全部保存才会写入采购资料。",
+      "location": "采购资料 · 统一粘贴资料（五档）和粘贴新增"
     }
   ]
 }
