@@ -1,14 +1,14 @@
 {
-  "version": "quotation-2026.12.21-05-paste-reports",
-  "publishedOn": "2026-12-21",
+  "version": "quotation-2026.12.22-02-knife-label",
+  "publishedOn": "2026-12-22",
   "policy": "optional",
   "requiredEpoch": "notice-v1",
-  "title": "采购粘贴校验异常自动上报",
+  "title": "报价渠道新增“可发刀具”标注",
   "features": [
     {
-      "title": "校验遇到故障时无需手动复制记录",
-      "description": "校验超时、连接失败或等待较久时，自动上报步骤、耗时和随机编号，不含采购内容、价格或登录凭证。断网时在本机暂存，恢复联网并登录原账号后补报。上报不会重复保存采购资料。",
-      "location": "采购资料 · 普通粘贴和统一粘贴（五档）"
+      "title": "选渠道时可直接查看刀具标注",
+      "description": "云速递的全球专线敏感、通邮的纯电池线路在渠道名旁显示“可发刀具”。本次仅增加提示，运费和历史报价不变。",
+      "location": "报价 · 常用渠道、已选渠道及添加渠道"
     }
   ]
 }
