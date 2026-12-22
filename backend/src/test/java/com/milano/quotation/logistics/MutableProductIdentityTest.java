@@ -48,6 +48,12 @@ class MutableProductIdentityTest {
             Files.writeString(dir.resolve("expected.json"),after.toPrettyString());
         }
     }
+    void assertJisuRejectsReplacement(byte[] source) throws Exception {
+        var scope=new JisuSourceParserTest().directory();
+        assertEquals(1,parser.parse(source,"急速国际.xlsx",scope).path("channels").size());
+        var changed=change(source,JisuSourceRules.CODE,"JS2027-NEW");
+        assertTrue(parser.parse(changed,"急速国际.xlsx",scope).path("channels").isEmpty());
+    }
     @Test void carrierCodeUpdatesKeepChannelAndEveryPriceRow()throws Exception {
         var bz=new BaizhouSourceTest();equivalent("百州",bz.fixture(),bz.scope(),"BZ503","BZ2027");
         var yun=new YunexpressAdditionalTest();equivalent("云途",yun.fixture(98,.05,"BKZXR","1",false),yun.directory(),"BKZXR","BK2027");
@@ -58,7 +64,7 @@ class MutableProductIdentityTest {
         var jy=new JieyitongdaSourceParserTest();equivalent("捷易通达",jy.fixture(true,""),jy.directory(),"1961","9961");
         var jt=new JitongPureBatteryTest();equivalent("极通环球",jt.fixture(95,"JT-HQ-MDCD"),jt.directory(),"JT-HQ-MDCD","NEW-BATTERY-2027");
         var qj=new QiaojieSourceParserTest();equivalent("巧捷",qj.fixture("巧捷小包全球商派E(服装)QEGBFE",65,false),qj.directory(),"QEGBFE","QENEW2027");
-        var js=new JisuSourceParserTest();equivalent("急速国际",js.fixture(63,1),js.directory(),JisuSourceRules.CODE,"JS2027-NEW");
+        assertJisuRejectsReplacement(new JisuSourceParserTest().fixture(63,1));
     }
     @Test void qiaojieSeparateCodeLabelAndCountryRestrictionSurviveCodeUpdates()throws Exception {
         var qj=new QiaojieSourceParserTest();byte[] source;
@@ -76,7 +82,7 @@ class MutableProductIdentityTest {
         var root=Path.of(System.getProperty("mutable.realRoot"));
         equivalent("巧捷",Files.readAllBytes(root.resolve("物流更新表/巧捷专线小包价-20260921(5)1.xlsx")),new QiaojieSourceParserTest().directory(),"QEUBF","QENEW2027");
         equivalent("极通环球",Files.readAllBytes(root.resolve("物流更新表/更新表/极通环球供应链（小包）报价表 2026-9-21.xlsx")),new JitongPureBatteryTest().directory(),"JT-HQ-MDCD","NEW-BATTERY-2027");
-        equivalent("急速国际",Files.readAllBytes(root.resolve("物流更新表/JS-合肥米莱诺0825-新(1).xlsx")),new JisuSourceParserTest().directory(),JisuSourceRules.CODE,"JS2027-NEW");
+        assertJisuRejectsReplacement(Files.readAllBytes(root.resolve("物流更新表/JS-合肥米莱诺0825-新(1).xlsx")));
     }
     @Test void rongdingRetainsAcPairChecksButAcceptsUpdatedCodesForRegisteredNames()throws Exception {
         var rd=new RongdingProductCellTest();var scope=rd.snapshot();

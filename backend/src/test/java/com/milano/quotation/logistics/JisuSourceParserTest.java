@@ -51,6 +51,23 @@ class JisuSourceParserTest {
             assertTrue(r.path("notes").asText().contains("100ml"));assertTrue(r.path("notes").asText().contains("28RMB"));
         }
     }
+    @Test void islandAndOtherCosmeticRatesCannotJoinOrExpandApprovedTiers() throws Exception {
+        try(var book=new XSSFWorkbook(new java.io.ByteArrayInputStream(fixture(86,1)))) {
+            var sheet=book.getSheetAt(1);
+            row(sheet,4,"",195,"美国",42,"0.05<W≤0.1","急速BS偏远岛屿专线—化妆品","10-15","普货 弱磁 内置电 化妆品");
+            row(sheet,5,"",200,"美国",28,"2<W≤20","JS02-邮编敏感货-20","10-15","邮编敏感");
+            row(sheet,6,"","INVALID","美国","INVALID","0.2<W≤0.3","","10-15","化妆品");
+            var result=parser.parse(bytes(book),"JS-更新.xlsx",directory());
+            var channel=only(result);
+            assertEquals(0,channel.path("errors").asInt());
+            assertEquals(4,result.path("priceCellsParsed").asInt());
+            assertEquals(2,channel.path("rows").size());
+            for(var row:channel.path("rows")) {
+                assertEquals(JisuSourceRules.CODE,row.path("sourceProductCode").asText());
+                assertEquals(10,row.path("etaMaxDays").asInt());
+            }
+        }
+    }
     @Test void updatesPriceWithoutChangingChannelOrTierIdentity() throws Exception {
         var before=only(parser.parse(fixture(63,1),"JS-0825.xlsx",directory()));
         var renamed=only(parser.parse(fixture(63,7),"九月调整.xlsx",directory()));
@@ -92,7 +109,9 @@ class JisuSourceParserTest {
     @Test void neverBroadensProductCodeOrDisabledDirectory() throws Exception {
         assertFalse(JisuSourceRules.allowed("US","JS02-邮编普货-2"));
         assertFalse(JisuSourceRules.allowed("CA",JisuSourceRules.CODE));
-        assertFalse(JisuSourceRules.allowedStandard("US",JisuSourceRules.CHANNEL,"JS02-邮编普货-2"));
+        assertFalse(JisuSourceRules.allowed("US","急速BS偏远岛屿专线—化妆品"));
+        assertFalse(JisuSourceRules.allowed("US",""));
+        assertFalse(JisuSourceRules.allowed("US",JisuSourceRules.CODE+"-偏远岛屿"));
         var disabled=(ObjectNode)directory().snapshot();
         ((ObjectNode)disabled.path("entries").get(0)).put("enabled",false);
         assertEquals(0,parser.parse(fixture(63,1),"JS-更新.xlsx",new CompanyChannelScope(disabled)).path("channels").size());

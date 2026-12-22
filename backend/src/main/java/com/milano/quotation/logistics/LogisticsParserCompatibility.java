@@ -4,6 +4,7 @@ package com.milano.quotation.logistics;
 final class LogisticsParserCompatibility {
     static final String SEPTEMBER_29 = "wanbang-yanwen-express-2026.09.29-v3";
     private static final java.util.Set<String> REVIEWED_VERSIONS=java.util.Set.of(
+        "huahai-minimum-2026.12.21-v44",
         "weight-boundaries-2026.12.21-v43","weight-compat-2026.12.20-v42","jitong-za-ddp-2026.12.16-v41","sf-rate-audit-2026.12.15-v40","sf-import-resilience-2026.12.15-v39","sf-next-discount-2026.12.15-v38","fanzhirun-kuailv-cents-2026.12.11-v37","sf-ph-uniform-2026.12.07-v36","huahai-marked-minimum-2026.12.07-v34","yunsudi-cosmetics-2026.12.01-v32","postal-9610-actual-weight-2026.11.30-v31",
         "wuyou-brazil-general-2026.11.26-v30",
         "wanbang-specialb-sensitive-name-2026.11.21-v26", "yanwen-japan-first-next-2026.11.21-v27", "yunexpress-japan-first-next-2026.11.23-v28", "baizhou-actual-freight-2026.11.24-v29",

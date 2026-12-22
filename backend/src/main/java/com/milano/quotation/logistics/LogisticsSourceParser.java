@@ -21,7 +21,7 @@ import javax.xml.parsers.DocumentBuilderFactory;
 /** Original workbooks are evidence, never executable instructions. No macros/evaluator/network. */
 @Service
 public class LogisticsSourceParser {
-    public static final String VERSION="huahai-minimum-2026.12.21-v44";
+    public static final String VERSION="jisu-js02-2026.12.22-v45";
     private static final Set<String> HUAHAI_CONFIRMED_UNMARKED_COUNTRIES = Set.of(
             "阿根廷", "塞浦路斯", "印度", "印度尼西亚", "墨西哥", "菲律宾", "新加坡", "土耳其", "俄罗斯", "韩国", "泰国");
     private static final Pattern HUAHAI_MARKED_WEIGHT_CLAUSE = Pattern.compile(
@@ -398,7 +398,7 @@ public class LogisticsSourceParser {
             if(source.text(r,0).equals(LogisticsWorkbookService.HEADERS.getFirst())&&source.text(r,1).equals("国家简码"))return true;
             var header=detect(source,r,JisuSourceRules.PROVIDER);
             if(header!=null&&header.country>=0&&header.code>=0){columns=header;continue;}
-            if(columns!=null&&JisuSourceRules.allowedSource(countryCode(source.text(r,columns.country)),source.text(r,columns.code),sourceAttribute(source,r)))return true;
+            if(columns!=null&&JisuSourceRules.allowed(countryCode(source.text(r,columns.country)),source.text(r,columns.code)))return true;
         }
         return false;
     }
@@ -1374,10 +1374,10 @@ public class LogisticsSourceParser {
                     defaultText(value(source,r,headers,"原产品代码"),value(source,r,headers,"产品代码")))) {
                 source.filteredOtherRows.put(r,"巧捷仅限登记的四个渠道");continue;
             }
-            if(effectiveProvider.equals(JisuSourceRules.PROVIDER)&&!JisuSourceRules.allowedStandard(
-                    defaultText(value(source,r,headers,"国家简码"),countryCode(value(source,r,headers,"区域名称"))),name,
+            if(effectiveProvider.equals(JisuSourceRules.PROVIDER)&&!JisuSourceRules.allowed(
+                    defaultText(value(source,r,headers,"国家简码"),countryCode(value(source,r,headers,"区域名称"))),
                     defaultText(value(source,r,headers,"原产品代码"),value(source,r,headers,"产品代码")))) {
-                source.filteredOtherRows.put(r,"急速国际仅限美国邮编敏感货");continue;
+                source.filteredOtherRows.put(r,"急速国际仅限美国 "+JisuSourceRules.CODE);continue;
             }
             var sourceOrigin=value(source,r,headers,"发货区域");
             if(excludeSouthChinaPrice(effectiveProvider,sourceOrigin)){source.parsedRows.add(r);continue;}
@@ -1956,8 +1956,8 @@ public class LogisticsSourceParser {
             if(provider.equals("闪电猴")&&!countryCode(countryRaw).equals("US")){source.filteredOtherRows.put(r,"闪电猴仅限美国");continue;}
             var name=columns.channel>=0?source.text(r,columns.channel):section;
             if(provider.equals(JisuSourceRules.PROVIDER)) {
-                if(!JisuSourceRules.allowedSource(countryCode(countryRaw),columns.code>=0?source.text(r,columns.code):"",sourceAttribute(source,r))) {
-                    source.filteredOtherRows.put(r,"急速国际仅限美国邮编敏感货，普货及其他国家不导入");continue;
+                if(!JisuSourceRules.allowed(countryCode(countryRaw),columns.code>=0?source.text(r,columns.code):"")) {
+                    source.filteredOtherRows.put(r,"急速国际仅限美国 "+JisuSourceRules.CODE);continue;
                 }
                 name=JisuSourceRules.CHANNEL;
             }
