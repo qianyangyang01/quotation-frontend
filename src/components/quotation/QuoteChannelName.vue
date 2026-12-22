@@ -7,12 +7,24 @@ import { priceRegionLabel } from './priceRegionLabel'
 
 const props = defineProps<{ row: Pick<QuotationMatrixRow, 'country' | 'carrier' | 'transport' | 'rule' | 'quoteRegion' | 'priceRegion' | 'deliveryModes'> }>()
 const regionLabel = computed(() => priceRegionLabel(props.row))
-const acceptsSeeds = computed(() => props.row.carrier.trim() === '快驴' && ['美国商派-特敏感', '美国专线-特敏感', '欧洲小包-特货'].includes(props.row.transport.trim()))
+const cargoCapability = computed(() => {
+  const carrier = props.row.carrier.trim()
+  const channel = props.row.transport.trim()
+  if (carrier === '云速递' && channel === '全球专线敏感') return '可发刀具'
+  if (carrier === '通邮' && channel === '纯电池线路') return '可发刀具'
+  if (carrier === '快驴' && ['美国商派-特敏感', '美国专线-特敏感', '欧洲小包-特货'].includes(channel)) return '可发种子'
+  return ''
+})
 </script>
 
 <template>
   <span class="quote-channel-name">
-    <span class="channel-title-line"><strong class="channel-title">{{ row.carrier }}｜{{ row.transport }}</strong><span v-if="acceptsSeeds" class="cargo-capability">可发种子</span><ChannelCoverageBadge :name="row.transport" /><IsraelDeliveryBadges :modes="row.deliveryModes" /></span>
+    <span class="channel-title-line">
+      <strong class="channel-title">{{ row.carrier }}｜{{ row.transport }}</strong>
+      <span v-if="cargoCapability" class="cargo-capability">{{ cargoCapability }}</span>
+      <ChannelCoverageBadge :name="row.transport" />
+      <IsraelDeliveryBadges :modes="row.deliveryModes" />
+    </span>
     <span v-if="regionLabel" class="channel-region">{{ regionLabel }}</span>
   </span>
 </template>
